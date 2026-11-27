@@ -1,23 +1,120 @@
-# TamaPoke
+# TamaPoke — Gens 1-4
 
-[![Flash in browser](https://img.shields.io/badge/flash-in%20browser-FF6B00?logo=googlechrome&logoColor=white)](https://socquique.github.io/TamaPoke/web/)
+[![Flash in browser](https://img.shields.io/badge/flash-in%20browser-FF6B00?logo=googlechrome&logoColor=white)](https://gredix42.github.io/TamaPoke/web/)
+[![Sprite viewer](https://img.shields.io/badge/sprite-viewer-3B4CCA?logo=googlechrome&logoColor=white)](https://gredix42.github.io/TamaPoke/web/visor.html)
 [![MakerWorld](https://img.shields.io/badge/MakerWorld-3D%20case-00AE42?logo=bambulab&logoColor=white)](https://makerworld.com/es/models/2937822-tamapoke-a-pokemon-pokeball-tamagotchi)
 ![Board](https://img.shields.io/badge/board-ESP32--S3%20round%20AMOLED-E7352C?logo=espressif&logoColor=white)
-![Firmware](https://img.shields.io/badge/firmware-v1.2-8A2BE2)
-![Code](https://img.shields.io/badge/code-MIT-blue)
-![Languages](https://img.shields.io/badge/languages-6-FFCB05)
-[![Stars](https://img.shields.io/github/stars/socquique/TamaPoke?style=flat&logo=github&color=yellow)](https://github.com/socquique/TamaPoke/stargazers)
+![Pokémon](https://img.shields.io/badge/Pok%C3%A9mon-493%20(gens%201--4)-FFCB05)
+[![Fork of](https://img.shields.io/badge/fork%20of-socquique%2FTamaPoke-555?logo=github)](https://github.com/socquique/TamaPoke)
 
-A gen-1-Pokémon-inspired tamagotchi for the
-**Waveshare ESP32-S3-Touch-AMOLED-1.75** (round 466×466 AMOLED, CO5300 driver
-over QSPI, CST9217 touch over I2C). Raise any of the 151, evolve it, train it
-and complete them all (shinies included).
+A Pokémon tamagotchi for the **Waveshare ESP32-S3-Touch-AMOLED-1.75** (round
+466×466 AMOLED), extended from the 151 of Kanto to the **493 Pokémon of
+generations 1-4** (Kanto, Johto, Hoenn and Sinnoh), shinies included. Every egg
+lets you pick the region it comes from, evolutions with several branches are
+your choice, retired Pokémon are kept in the Pokédex (on the microSD) and can be
+brought back, and the web installer copies only the sprites your card is
+missing.
+
+This is a fork of **[socquique/TamaPoke](https://github.com/socquique/TamaPoke)**:
+the base game, the hardware support, the 3D case and most of this README are
+theirs. Open firmware + one-click web installer. Case remixed from
+yoyothechicken's Pokéball.
 
 > **Personal, non-commercial fan project.** Code is MIT; the sprites are from
 > PMD SpriteCollab (CC BY-NC, Pokémon © Nintendo/Game Freak), and the 3D case is
 > CC BY-NC-SA. See **[License](#license)** and **Credits**.
 
-🔴 **3D-printed Pokéball case + print profiles → [on MakerWorld](https://makerworld.com/es/models/2937822-tamapoke-a-pokemon-pokeball-tamagotchi)** · flash it in your browser → **[web installer](https://socquique.github.io/TamaPoke/web/)**
+🔴 **Install it from your browser → [web installer](https://gredix42.github.io/TamaPoke/web/)** · check every sprite → **[sprite viewer](https://gredix42.github.io/TamaPoke/web/visor.html)** · 3D-printed Pokéball case → **[on MakerWorld](https://makerworld.com/es/models/2937822-tamapoke-a-pokemon-pokeball-tamagotchi)**
+
+## What this fork changes
+
+- **493 Pokémon (gens 1-4) + shinies**, all animated with PMD SpriteCollab
+  sprites (987 files, ~140 MB on the microSD). Gen 2-4 evolution levels are
+  imported from PokéAPI and converted to TamaPoke's level-only system (stones ≈
+  30, trade ≈ 40, friendship/move/place ≈ 35). The 151 keep their hand-tuned
+  data, and **a save from the 151 version carries over**.
+- **Egg region**: every new egg asks where it comes from: **All**, **Kanto**,
+  **Johto**, **Hoenn** or **Sinnoh** (with your registered count for each).
+  Eggs only give the first form of a line from the chosen region (a Pokémon
+  whose baby form is from another region counts as a first form, so "Kanto
+  only" still gives Pikachu or Snorlax).
+  Evolutions of Pokémon from another region (Crobat, Steelix, Magnezone,
+  Togekiss…) **never hatch**: you get them by evolving.
+- **Cross-region evolutions**: in "Kanto only", Golbat still evolves into
+  Crobat and Eevee into any of its 7 forms. The region only decides what hatches.
+- **You choose the evolution branch**: Eevee, Tyrogue, Wurmple, Gloom, Poliwhirl,
+  Slowpoke, Kirlia, Snorunt, Clamperl, Burmy and Nincada show a `< SLOWKING >`
+  picker with a thumbnail and a "NEW" tag for the ones missing from your Pokédex.
+- **12 starters**: the first-run screen has a region selector, so you can begin
+  with any starter from Kanto, Johto, Hoenn or Sinnoh. The egg no longer hatches
+  on its own while you're still choosing.
+- **Pokédex by region**: filter All / Kanto / Johto / Hoenn / Sinnoh, turn pages
+  with the **◀ ▶ arrows**, close it by **tapping the top**; the header counts the
+  registered Pokémon of the current filter.
+- **Keep your Pokémon**: saying goodbye no longer makes it vanish. It is
+  **stored in the Pokédex** (one slot per species, on the microSD in
+  `/tamapoke/box.bin`) with its genes, training, bond, medals, nickname and
+  shiny status, and you can **summon it back** from the gallery. The end-of-cycle
+  dialog has three options: *Save* (blesses the next egg), *Stay together* and
+  *Let it go*, with a warning before overwriting one you already saved.
+- **Faster pace**: +1 level every **30 min** (was 60), farewell available as soon
+  as it reaches its final form, legendaries more frequent (6 % / 20 % after a
+  goodbye), and a new way to build bond: +1 every 15 min with all four bars over 40.
+- **Spanish by default** after installing or after `WIPE` (the other languages
+  are still in settings).
+- **Web installer**: the sprites are in the repo **one file each** (no single
+  bundle, GitHub's 100 MB limit), the page asks the board what is on the card
+  and **sends only the missing or changed files**, with a progress bar, time
+  left, retries and clear errors (no card, card full…).
+- **Sprite viewer** (`web/visor.html`): every evolution line animated, normal and
+  shiny, all actions, with automatic checks. No board needed.
+- **Reliable USB upload**: the firmware explains why it rejects a file (`SD: no
+  card`, `card full`…), remounts the card, has a new `SDINFO` command and
+  removes half-written files; `tools/send_sd.py` resyncs, retries, stops when it
+  makes no sense to go on, and with `--missing` sends only what's missing.
+- **One-click Windows menu** (`TamaPoke.bat` → `tools/build_web.ps1`): installs
+  the exact toolchain that compiles (ESP32 core 3.3.11, GFX 1.6.9, SensorLib
+  0.5.2, XPowersLib 0.3.4) plus Python, then compiles, flashes, sends the sprites
+  and serves the web installer locally.
+
+## Original vs this fork
+
+Compared with the version of the original this fork started from (June 2026, v1.2):
+
+| | Original (socquique) | This fork (Gredix42) |
+|---|---|---|
+| Pokémon | 151 (Kanto) + shinies | **493 (gens 1-4)** + shinies |
+| Sprites on the microSD | ~40 MB | ~140 MB (987 files) |
+| Where eggs come from | Kanto | **You choose at every egg**: all, or one region |
+| Evolutions of other regions | — | Only by evolving, never from an egg |
+| Several evolution branches | Eevee picks the one you're missing | **You choose** (Eevee ×7, Tyrogue, Wurmple, Slowpoke, Kirlia…) |
+| Starters | Bulbasaur / Charmander / Squirtle | **12**, from the 4 regions |
+| Egg during starter choice | Could hatch on its own | Waits until you choose |
+| Pokédex | 151, swipe between pages | **Region filter**, ◀ ▶ arrows, tap the top to close |
+| Saying goodbye | The Pokémon leaves forever | **Stored in the Pokédex** (microSD), can be summoned back |
+| End-of-cycle dialog | Say goodbye / Stay together | Save / Stay together / Let it go |
+| Level up | Every 60 min | **Every 30 min** |
+| Farewell available | Final form + 3 days | As soon as it's a final form |
+| Legendary odds | 3 % (10 % after a goodbye) | **6 % (20 %)** |
+| Bond | Care and petting (max +8/day) | Same + **1 per 15 min** of good care |
+| Default language | English | **Spanish** |
+| Web installer sprites | One bundle (`sprites.pak`), all at once | **One by one, only the missing ones**, progress bar + time left |
+| Sprite viewer | — | `web/visor.html` |
+| USB upload errors | Generic error | Reason given, `SDINFO`, retries and resync |
+| Windows | Manual (Arduino IDE / arduino-cli) | `TamaPoke.bat` menu with a pinned toolchain |
+
+The original has kept growing since June (up to v1.22) and **those improvements
+are not in this fork yet**: Japanese, Korean and Dutch, volume levels, a
+brightness setting, a LiPo battery curve and power saving, support for other
+boards (1.75C, Guition 4848S040, SpotPear 1.28), touch and RTC fixes, PC tests,
+and its licence change to CC BY-NC-SA 4.0. If you want those, use
+[the original](https://github.com/socquique/TamaPoke).
+
+---
+
+*The rest of this README is the original documentation. Where its numbers differ
+from this fork (151 → 493, 1 level per hour → per 30 min, 3 starters → 12,
+farewell timing, legendary odds), the tables above win.*
 
 ## Status
 
@@ -168,20 +265,21 @@ pipeline below — the firmware accepts files over USB (PUT protocol with per-bl
 ACK), so you don't have to remove the card (it formats the SD to FAT if needed).
 
 ```bash
-python3 tools/pack_pmd.py       # fetch + pack PMD sprites: the 151 + shiny -> tools/sdcard/mons/p[s]NNN.bin
-python3 tools/make_thumbs.py    # Pokédex thumbnails (from the PMD sprites) -> thumbs.bin
-python3 tools/send_sd.py        # send tools/sdcard/mons/* to the board's SD over USB
+python3 tools/pack_pmd.py           # fetch + pack PMD sprites: the 493 + shiny -> tools/sdcard/mons/p[s]NNN.bin
+python3 tools/make_thumbs.py        # Pokédex thumbnails (from the PMD sprites) -> thumbs.bin
+python3 tools/send_sd.py --missing  # send to the board's SD over USB only what's missing
 ```
 
-To make the **one-click web-installer bundle** instead of sending over USB:
+For the web installer, refresh its index after changing sprites:
 
 ```bash
-python3 tools/pack_bundle.py    # bundle tools/sdcard/mons/* into web/sprites.pak
+python3 tools/pack_bundle.py    # list tools/sdcard/mons/* (name + size) into web/mons.json
 ```
 
-Then load it from the web installer's **"Load sprites"** button (or `send_sd.py`
-above). `pack_pmd.py` also takes individual dex numbers, e.g. `pack_pmd.py 7 25`.
-(~40 MB total, all PMD. Versioned under `tools/sdcard/`.)
+Then load them from the web installer's **"Load sprites"** button (or `send_sd.py`
+above). `pack_pmd.py` also takes dex numbers and ranges, e.g. `pack_pmd.py 7 25`
+or `pack_pmd.py 152-493 --skip`. (~140 MB total, all PMD. Versioned under
+`tools/sdcard/`.) On Windows, the `TamaPoke.bat` menu does all of this.
 
 ## How to play
 
@@ -307,14 +405,15 @@ beach, forest, volcano, mountain, snow). Sleeping forces night.
 - `rtcbat.h` / `rtcbat.cpp` — PCF85063 RTC + AXP2101 PMU (battery, brightness, PWR button)
 - `audio.h` / `audio.cpp` — ES8311 + I2S + Game-Boy-style tone synth (non-blocking task)
 - `i18n.h` / `i18n.cpp` — the 6-language string tables
-- `dex.h` — GENERATED (`gen_dex.py`): the 151 table
+- `dex.h` — GENERATED (`gen_dex.py`): the 493 table
 - `species.h` — GENERATED (`sprites.py`): fallback sprites, UI icons, colours
 - `pin_config.h` — the board's official pins
 - `tools/` — pipeline: `dex_data.py` (data), `dex_stats.py`, `gen_dex.py`,
   `sprites.py` (workshop), `pack_pmd.py` / `make_thumbs.py`
-  (packers), `pack_bundle.py` (web bundle), `send_sd.py` (SD upload), `touch_log.py`
+  (packers), `pack_bundle.py` (web index `mons.json`), `send_sd.py` (SD upload), `touch_log.py`,
+  `dex_import.py` (gens 2-4 from PokéAPI), `build_web.ps1` (Windows menu)
 - `tools/sdcard/mons/` — the generated .bin files (animated, shiny, PMD, thumbnails)
-- `web/` — the browser installer (ESP Web Tools + Web Serial sprite loader)
+- `web/` — the browser installer (ESP Web Tools + Web Serial sprite loader) and the sprite viewer (`visor.html`)
 
 ## Serial console (115200, debug)
 
@@ -323,7 +422,7 @@ beach, forest, volcano, mountain, snow). Sleeping forces night.
 runaway-ready state) · `WIPE` (factory reset → new game) · `BEEP` (audio test) ·
 `REG` (Pokédex) · `EGGS` (simulate 20 eggs) · `GAL` (gallery) · `CAREDAY` ·
 `TIME <epoch>` / `RTCSET <epoch>` · `HEALTH` (uptime + heap for the soak test) ·
-`LS` / `PUT` (SD files).
+`LS` / `PUT` / `SDINFO` (SD files) · `GEN [n]` (egg region) · `BYE FORCE`.
 
 To test fast: lower `PET_TICK_MS`, `MINUTES_PER_LEVEL` and `FAREWELL_AGE_MIN` in `pet.h`.
 
