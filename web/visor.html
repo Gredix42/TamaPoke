@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TamaPoke · Visor de sprites</title>
+<style>
+  :root { --bg:#f2efe1; --card:#fff; --ink:#2a2a36; --muted:#77768a; --line:#ddd6c2;
+          --ok:#58b868; --bad:#e8503a; --warn:#e8a23c; --accent:#4f93c4; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink);
+         font:15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { position:sticky; top:0; z-index:5; background:var(--bg); border-bottom:1px solid var(--line);
+           padding:.7rem 1rem; display:flex; flex-wrap:wrap; gap:.6rem 1rem; align-items:center; }
+  h1 { font-size:1.15rem; margin:0 .5rem 0 0; }
+  header label { display:flex; align-items:center; gap:.35rem; font-size:.9rem; }
+  select, input[type=search] { font:inherit; padding:.3rem .5rem; border:1px solid var(--line);
+                               border-radius:8px; background:#fff; color:var(--ink); }
+  input[type=search] { width:11rem; }
+  .src { font-size:.85rem; color:var(--muted); }
+  .src label { display:inline; text-decoration:underline; cursor:pointer; }
+  #summary { width:100%; font-size:.88rem; color:var(--muted); }
+  #summary b.bad { color:var(--bad); }
+  #summary b.ok { color:var(--ok); }
+  .bar { height:6px; background:var(--line); border-radius:3px; overflow:hidden; width:100%; display:none; }
+  .bar > div { height:100%; width:0; background:var(--ok); }
+  main { padding:1rem; display:flex; flex-direction:column; gap:.8rem; }
+  .line { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:.6rem .8rem;
+          overflow-x:auto; }
+  .line.bad { border-color:var(--bad); }
+  .tree { display:flex; align-items:center; gap:.4rem; }
+  .kids { display:flex; flex-direction:column; gap:.4rem; }
+  .branch { display:flex; align-items:center; gap:.4rem; }
+  .arrow { color:var(--muted); font-size:.78rem; text-align:center; min-width:3.6rem; white-space:nowrap; }
+  .arrow span { display:block; font-size:1.1rem; line-height:1; }
+  .mon { border:1px solid var(--line); border-radius:10px; padding:.35rem .5rem; min-width:7.5rem;
+         display:flex; flex-direction:column; align-items:center; cursor:pointer; background:#fbfaf5; }
+  .mon:hover { border-color:var(--accent); }
+  .mon.bad { border-color:var(--bad); background:#fdeeea; }
+  .mon.dim { opacity:.35; }
+  .mon .n { font-size:.72rem; color:var(--muted); }
+  .mon .nm { font-weight:600; font-size:.85rem; }
+  .mon canvas { image-rendering:pixelated; display:block; margin:.25rem 0; }
+  .stage { min-height:72px; display:flex; align-items:center; justify-content:center; }
+  .tags { display:flex; gap:.25rem; flex-wrap:wrap; justify-content:center; }
+  .tag { font-size:.68rem; padding:0 .35rem; border-radius:6px; background:#eee9da; color:var(--muted); }
+  .tag.bad { background:var(--bad); color:#fff; }
+  .tag.leg { background:#f5e2b8; color:#8a6a1c; }
+  .tag.rare { background:#d8e8f5; color:#2f6a96; }
+  .empty { color:var(--muted); padding:2rem; text-align:center; }
+  dialog { border:none; border-radius:14px; padding:1rem 1.2rem; width:min(96vw, 1100px); max-width:none; }
+  dialog::backdrop { background:#0006; }
+  dialog h2 { margin:.1rem 0 .6rem; font-size:1.1rem; }
+  .acts { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:.5rem; }
+  .act { border:1px solid var(--line); border-radius:10px; padding:.4rem; text-align:center; font-size:.8rem; }
+  .act canvas { image-rendering:pixelated; display:block; margin:.3rem auto; }
+  .act.miss { color:var(--muted); background:#f6f4ec; }
+  .row2 { display:flex; gap:1rem; align-items:center; margin-bottom:.6rem; flex-wrap:wrap; }
+  button { font:inherit; padding:.35rem .9rem; border-radius:8px; border:1px solid var(--line);
+           background:#fff; cursor:pointer; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🔍 Visor de sprites</h1>
+  <label>Región <select id="gen"></select></label>
+  <label><input id="q" type="search" placeholder="Nombre o número"></label>
+  <label>Acción <select id="act"></select></label>
+  <label><input id="shiny" type="checkbox"> Shiny</label>
+  <label>Zoom <select id="zoom"><option>1</option><option selected>2</option><option>3</option></select></label>
+  <label><input id="onlyBad" type="checkbox"> Solo con fallos</label>
+  <span class="src">Fuente: <span id="srcName">tools/sdcard/mons</span> ·
+    <label>usar una carpeta<input id="dir" type="file" webkitdirectory hidden></label>
+    (p. ej. <code>tools/sdcard/mons</code>)</span>
+  <div class="bar" id="bar"><div></div></div>
+  <div id="summary">Cargando…</div>
+</header>
+<main id="main"></main>
+
+<dialog id="dlg">
+  <div class="row2"><h2 id="dlgTitle"></h2>
+    <label><input id="dlgShiny" type="checkbox"> Shiny</label>
+    <button id="dlgClose">Cerrar</button></div>
+  <div class="acts" id="dlgActs"></div>
+</dialog>
+
+<script src="bundle.js"></script>
+<script>
+// Acciones del formato TPK2 (mismo orden que tools/pack_pmd.py y sdmon.h)
+const ACTS = ['Idle', 'Paseo izq.', 'Paseo der.', 'Dormir', 'Comer', 'Daño', 'Ataque',
+              'Pose', 'Salto', 'Asentir', 'Respirar', 'Sentado'];
+let DEX = null;            // dex.json (lo genera tools/gen_dex.py)
+let FILES = new Map();     // 'p025.bin' -> Uint8Array
+const parsed = new Map();  // nombre -> TPK2 decodificado (o {error})
+const frameCache = new Map();
+
+const $ = id => document.getElementById(id);
+
+// ---------- formatos ----------
+function parseTPK2(b) {    // mismo formato que lee PmdMon::load()
+  if (!b) return { error: 'falta el archivo' };
+  try {
+    const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    if (String.fromCharCode(b[0], b[1], b[2], b[3]) !== 'TPK2') return { error: 'cabecera no es TPK2' };
+    const nActs = b[4], palCount = dv.getUint16(5, true);
+    const pal = [];
+    for (let i = 0; i < palCount; i++) {
+      const c = dv.getUint16(7 + i * 2, true);
+      pal.push([(c >> 11) << 3, ((c >> 5) & 63) << 2, (c & 31) << 3]);
+    }
+    let p = 7 + palCount * 2;
+    const acts = {};
+    for (let a = 0; a < nActs; a++) {
+      const id = b[p], w = b[p + 1], h = b[p + 2], nf = b[p + 3]; p += 4;
+      const ms = [];
+      for (let k = 0; k < nf; k++) ms.push(dv.getUint16(p + k * 2, true));
+      p += nf * 2;
+      if (p + w * h * nf > b.length) return { error: 'archivo truncado' };
+      if (nf > 24) return { error: 'mas de 24 frames (el firmware lo rechaza)' };
+      acts[id] = { w, h, nf, ms, data: b.subarray(p, p + w * h * nf) };
+      p += w * h * nf;
+    }
+    if (p !== b.length) return { error: 'sobran bytes al final' };
+    if (!acts[0]) return { error: 'sin Idle (el firmware lo necesita)' };
+    if (b.length > 3 * 1024 * 1024) return { error: 'mayor de 3 MB (el firmware lo rechaza)' };
+    return { pal, acts, size: b.length };
+  } catch (e) { return { error: 'ilegible: ' + e.message }; }
+}
+
+function getParsed(name) {
+  if (!parsed.has(name)) parsed.set(name, parseTPK2(FILES.get(name)));
+  return parsed.get(name);
+}
+const fileName = (n, shiny) => `p${shiny ? 's' : ''}${String(n).padStart(3, '0')}.bin`;
+
+// frames de una accion como canvas pequenos (se escalan al dibujar)
+function frames(name, actId) {
+  const key = name + ':' + actId;
+  if (frameCache.has(key)) return frameCache.get(key);
+  const t = getParsed(name);
+  const a = t.acts && t.acts[actId];
+  if (!a) { frameCache.set(key, null); return null; }
+  const out = { w: a.w, h: a.h, ms: a.ms, total: a.ms.reduce((x, y) => x + y, 0), cv: [] };
+  for (let f = 0; f < a.nf; f++) {
+    const c = document.createElement('canvas'); c.width = a.w; c.height = a.h;
+    const ctx = c.getContext('2d'), img = ctx.createImageData(a.w, a.h);
+    const base = f * a.w * a.h;
+    for (let i = 0; i < a.w * a.h; i++) {
+      const idx = a.data[base + i];
+      if (idx === 0xFF) continue;
+      const col = t.pal[idx] || [255, 0, 255];
+      img.data.set([col[0], col[1], col[2], 255], i * 4);
+    }
+    ctx.putImageData(img, 0, 0);
+    out.cv.push(c);
+  }
+  frameCache.set(key, out);
+  return out;
+}
+
+// ---------- animacion: un solo bucle para todos los canvas visibles ----------
+const live = new Set();
+const io = new IntersectionObserver(es => {
+  for (const e of es) e.isIntersecting ? live.add(e.target) : live.delete(e.target);
+}, { rootMargin: '200px' });
+
+function drawCanvas(cv, now) {
+  const fr = cv._fr;
+  if (!fr) return;
+  let t = now % fr.total, f = 0;
+  while (f < fr.cv.length - 1 && t >= fr.ms[f]) { t -= fr.ms[f]; f++; }
+  const ctx = cv.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  // anclado por abajo y centrado, como en la placa
+  const z = cv._z, x = (cv.width - fr.w * z) / 2, y = cv.height - fr.h * z;
+  ctx.drawImage(fr.cv[f], x, y, fr.w * z, fr.h * z);
+}
+function loop(now) {
+  for (const cv of live) drawCanvas(cv, now);
+  if ($('dlg').open) for (const cv of $('dlgActs').querySelectorAll('canvas')) drawCanvas(cv, now);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+function makeCanvas(fr, z, minW = 64, minH = 56) {
+  const cv = document.createElement('canvas');
+  cv._fr = fr; cv._z = z;
+  cv.width = Math.max(minW, fr ? fr.w * z : minW);
+  cv.height = Math.max(minH, fr ? fr.h * z : minH);
+  return cv;
+}
+
+// ---------- comprobaciones por especie ----------
+function check(n) {
+  const errs = [];
+  for (const sh of [false, true]) {
+    const t = getParsed(fileName(n, sh));
+    if (t.error) errs.push(`${sh ? 'shiny' : 'normal'}: ${t.error}`);
+  }
+  const t = getParsed(fileName(n, false));
+  const nActs = t.acts ? Object.keys(t.acts).length : 0;
+  return { errs, nActs };
+}
+
+// ---------- pintar las lineas evolutivas ----------
+function render() {
+  if (!DEX) return;
+  live.clear();
+  const sp = DEX.byN;
+  const gen = +$('gen').value, q = $('q').value.trim().toLowerCase();
+  const actId = +$('act').value, shiny = $('shiny').checked, z = +$('zoom').value;
+  const onlyBad = $('onlyBad').checked;
+  const main = $('main'); main.textContent = '';
+  let shown = 0;
+
+  const members = r => { const out = [r]; for (const [to] of sp[r].evos) out.push(...members(to)); return out; };
+
+  function node(n) {
+    const s = sp[n], c = DEX.checks[n];
+    const d = document.createElement('div');
+    d.className = 'mon' + (c.errs.length ? ' bad' : '') +
+      ((gen && s.gen !== gen) || (q && !matches(s, q)) ? ' dim' : '');
+    d.title = c.errs.length ? c.errs.join('\n') : 'Clic: ver todas sus acciones';
+    d.innerHTML = `<span class="n">#${String(n).padStart(3, '0')} · ${DEX.genNames[s.gen]}</span>` +
+                  `<span class="nm" style="color:${s.color}">${s.name}</span>`;
+    const name = fileName(n, shiny);
+    let fr = getParsed(name).error ? null : frames(name, actId);
+    const missingAct = !fr && !getParsed(name).error;
+    if (missingAct) fr = frames(name, 0);  // sin esa accion: muestra Idle
+    const st = document.createElement('div'); st.className = 'stage';
+    const cv = makeCanvas(fr, z); st.appendChild(cv); d.appendChild(st);
+    io.observe(cv);
+    const tags = document.createElement('div'); tags.className = 'tags';
+    if (c.errs.length) tags.innerHTML += `<span class="tag bad">FALLA</span>`;
+    if (missingAct) tags.innerHTML += `<span class="tag">sin ${ACTS[actId]}</span>`;
+    tags.innerHTML += `<span class="tag">${c.nActs}/12 acc.</span>`;
+    if (!s.prevo || s.baby) {
+      if (s.rarity === 'legendario') tags.innerHTML += `<span class="tag leg">legendario</span>`;
+      else if (s.rarity === 'raro') tags.innerHTML += `<span class="tag rare">raro</span>`;
+    }
+    d.appendChild(tags);
+    d.onclick = () => openDetail(n);
+    return d;
+  }
+  function tree(n) {
+    const t = document.createElement('div'); t.className = 'tree';
+    t.appendChild(node(n));
+    const evos = sp[n].evos;
+    if (evos.length) {
+      const kids = document.createElement('div'); kids.className = 'kids';
+      for (const [to, lvl] of evos) {
+        const br = document.createElement('div'); br.className = 'branch';
+        br.innerHTML = `<div class="arrow"><span>→</span>Nv. ${lvl}</div>`;
+        br.appendChild(tree(to));
+        kids.appendChild(br);
+      }
+      t.appendChild(kids);
+    }
+    return t;
+  }
+  for (const s of DEX.species) {
+    if (s.prevo) continue;  // una tarjeta por linea, desde su raiz
+    const all = members(s.n);
+    if (gen && !all.some(m => sp[m].gen === gen)) continue;
+    if (q && !all.some(m => matches(sp[m], q))) continue;
+    const bad = all.some(m => DEX.checks[m].errs.length);
+    if (onlyBad && !bad) continue;
+    const box = document.createElement('div'); box.className = 'line' + (bad ? ' bad' : '');
+    box.appendChild(tree(s.n));
+    main.appendChild(box);
+    shown++;
+  }
+  if (!shown) main.innerHTML = `<div class="empty">${onlyBad ? '¡Ningún fallo con estos filtros!' : 'Nada que mostrar con estos filtros.'}</div>`;
+}
+const matches = (s, q) => s.name.toLowerCase().includes(q) || String(s.n) === q.replace(/^#?0*/, '');
+
+function openDetail(n) {
+  const s = DEX.byN[n];
+  $('dlgTitle').textContent = `#${String(n).padStart(3, '0')} ${s.name}`;
+  $('dlg')._n = n;
+  $('dlgShiny').checked = $('shiny').checked;
+  fillDetail();
+  $('dlg').showModal();
+}
+function fillDetail() {
+  const n = $('dlg')._n, sh = $('dlgShiny').checked, name = fileName(n, sh);
+  const t = getParsed(name), box = $('dlgActs'); box.textContent = '';
+  if (t.error) { box.innerHTML = `<p style="color:var(--bad)">${name}: ${t.error}</p>`; return; }
+  ACTS.forEach((label, id) => {
+    const fr = frames(name, id), d = document.createElement('div');
+    d.className = 'act' + (fr ? '' : ' miss');
+    d.innerHTML = `<b>${label}</b>`;
+    // ojo: nada de innerHTML += despues de meter el canvas (lo recrearia sin
+    // sus frames y saldria en blanco)
+    if (fr) d.appendChild(makeCanvas(fr, 2, 120, 80));
+    const info = document.createElement('div');
+    info.textContent = fr ? `${fr.w}×${fr.h} · ${fr.cv.length} frames` : 'no tiene';
+    if (!fr) info.style.padding = '1.5rem 0';
+    d.appendChild(info);
+    box.appendChild(d);
+  });  // el bucle global anima los canvas del dialogo
+}
+$('dlgClose').onclick = () => $('dlg').close();
+$('dlgShiny').onchange = fillDetail;
+
+// ---------- carga ----------
+function summary(srcLabel) {
+  let bad = 0, files = 0;
+  DEX.checks = {};
+  for (const s of DEX.species) {
+    const c = check(s.n); DEX.checks[s.n] = c;
+    if (c.errs.length) bad++;
+  }
+  for (const s of DEX.species) for (const sh of [false, true]) if (FILES.has(fileName(s.n, sh))) files++;
+  const need = DEX.species.length * 2;
+  $('srcName').textContent = srcLabel;
+  $('summary').innerHTML = `${DEX.species.length} especies · ${files}/${need} sprites encontrados · ` +
+    (bad ? `<b class="bad">${bad} especies con fallos</b> (marca "Solo con fallos")`
+         : `<b class="ok">todo correcto</b>`) +
+    ` · thumbs.bin: ${FILES.has('thumbs.bin') ? 'sí' : '<b class="bad">no</b>'}`;
+  frameCache.clear();
+  render();
+}
+
+// descarga los sprites uno a uno desde tools/sdcard/mons (indice web/mons.json, ver bundle.js)
+async function fetchAllMons() {
+  const idx = await loadMonsIndex();
+  const bar = $('bar'); bar.style.display = 'block';
+  const files = await fetchMons(idx.files.map(f => f.name), (done, total) => {
+    bar.firstElementChild.style.width = (done / total * 100) + '%';
+    $('summary').textContent = `Descargando sprites… ${done} / ${total}`;
+  });
+  bar.style.display = 'none';
+  return files;
+}
+
+$('dir').onchange = async ev => {
+  const m = new Map();
+  for (const f of ev.target.files) if (/\.bin$/i.test(f.name)) m.set(f.name, new Uint8Array(await f.arrayBuffer()));
+  FILES = m; parsed.clear();
+  summary(`carpeta (${m.size} archivos)`);
+};
+
+(async () => {
+  try {
+    DEX = await (await fetch('dex.json', { cache: 'no-store' })).json();
+  } catch (e) {
+    $('summary').innerHTML = '<b class="bad">No encuentro web/dex.json</b>: ejecuta <code>python tools/gen_dex.py</code> y abre esta página desde <code>http://localhost:8000/web/visor.html</code> (opción 6 del menú).';
+    return;
+  }
+  DEX.byN = {}; for (const s of DEX.species) DEX.byN[s.n] = s;
+  $('gen').innerHTML = '<option value="0">Todas</option>' +
+    Object.entries(DEX.genNames).map(([g, nm]) => `<option value="${g}">${nm}</option>`).join('');
+  $('act').innerHTML = ACTS.map((a, i) => `<option value="${i}">${a}</option>`).join('');
+  for (const id of ['gen', 'act', 'shiny', 'zoom', 'onlyBad']) $(id).onchange = render;
+  let t; $('q').oninput = () => { clearTimeout(t); t = setTimeout(render, 200); };
+  try {
+    FILES = await fetchAllMons();
+    summary('tools/sdcard/mons');
+  } catch (e) {
+    $('summary').innerHTML = `<b class="bad">No pude leer los sprites</b> (${e.message}). ` +
+      'Genera el índice con <code>python tools/pack_bundle.py</code>, abre la página con la opción 6 del menú (sirve la carpeta del proyecto) o elige la carpeta de sprites arriba.';
+  }
+})();
+</script>
+</body>
+</html>

@@ -1,46 +1,48 @@
 #!/usr/bin/env python3
-"""Empaqueta todos los sprites de la SD (tools/sdcard/mons/*.bin) en un unico
-fichero web/sprites.pak para que el instalador web los suba de un clic.
+"""Indice de sprites para el instalador web (web/index.html) y el visor
+(web/visor.html): web/mons.json con el nombre y el tamano de cada archivo de
+tools/sdcard/mons/.
 
-Formato TPAK (little-endian):
-  char[4]  "TPAK"
-  uint16   count
-  count x { uint8 nameLen; char name[nameLen]; uint32 size }   (indice)
-  ...datos de cada fichero, en el mismo orden...
+  python tools/pack_bundle.py
 
-El instalador (web/index.html) lo descarga, lo parte por el indice y manda cada
-fichero a la placa con el protocolo PUT (igual que tools/send_sd.py).
+La web ya no descarga un paquete unico (sprites.pak, ~137 MB: GitHub rechaza
+archivos de mas de 100 MB). Descarga los sprites UNO A UNO desde
+tools/sdcard/mons/ (que van en el repositorio) y solo los que falten en la
+tarjeta: compara este indice con lo que responde la placa al comando LS.
+
+Hay que volver a ejecutarlo despues de cambiar sprites (pack_pmd.py,
+make_thumbs.py); si no, la web no vera los archivos nuevos o los dara por
+cambiados.
+
+Formato de web/mons.json:
+  { "base": "../tools/sdcard/mons/",       ruta relativa a web/
+    "count": 987, "size": <bytes en total>,
+    "files": [ {"name": "p001.bin", "size": 123456}, ... ] }
 """
 import glob
+import json
 import os
-import struct
 
-HERE = os.path.dirname(__file__)
+HERE = os.path.dirname(os.path.abspath(__file__))
 MONS = os.path.join(HERE, 'sdcard', 'mons')
-OUT = os.path.join(HERE, '..', 'web', 'sprites.pak')
+OUT = os.path.join(HERE, '..', 'web', 'mons.json')
 
 
 def main():
     files = sorted(glob.glob(os.path.join(MONS, '*.bin')))
     if not files:
         raise SystemExit('no hay sprites en ' + MONS)
-    names = ['mons/' + os.path.basename(f) for f in files]
-    blobs = [open(f, 'rb').read() for f in files]
-
-    with open(OUT, 'wb') as o:
-        o.write(b'TPAK')
-        o.write(struct.pack('<H', len(files)))
-        for name, blob in zip(names, blobs):
-            nb = name.encode()
-            o.write(struct.pack('<B', len(nb)))
-            o.write(nb)
-            o.write(struct.pack('<I', len(blob)))
-        for blob in blobs:
-            o.write(blob)
-
-    total = sum(len(b) for b in blobs)
-    print(f'{os.path.normpath(OUT)}: {len(files)} sprites, {total / 1048576:.1f} MB datos '
-          f'({os.path.getsize(OUT) / 1048576:.1f} MB total)')
+    entries = [{'name': os.path.basename(f), 'size': os.path.getsize(f)} for f in files]
+    index = {
+        'base': '../tools/sdcard/mons/',
+        'count': len(entries),
+        'size': sum(e['size'] for e in entries),
+        'files': entries,
+    }
+    with open(OUT, 'w') as f:
+        json.dump(index, f, separators=(',', ':'))
+    print(f'{os.path.normpath(OUT)}: {len(entries)} sprites, '
+          f'{index["size"] / 1048576:.1f} MB en tools/sdcard/mons')
 
 
 if __name__ == '__main__':

@@ -4,7 +4,7 @@
 // Idiomas soportados. La fuente del firmware no tiene acentos: ambos textos van
 // sin tildes ni enes (igual que ya iba el espanol).
 enum Lang : uint8_t { LANG_ES = 0, LANG_EN, LANG_FR, LANG_DE, LANG_IT, LANG_PT, LANG_COUNT };
-#define LANG_DEFAULT LANG_EN  // idioma por defecto: ingles
+#define LANG_DEFAULT LANG_ES  // idioma por defecto (instalacion nueva y tras WIPE): espanol
 
 extern Lang gLang;  // idioma activo (definido en i18n.cpp)
 
@@ -18,7 +18,7 @@ enum StrId : uint8_t {
   // huevo
   S_EGG_HDR, S_EGG_LEGEND, S_EGG_RARE, S_EGG_TOUCH, S_EGG_MOVES, S_EGG_ALMOST,
   // formatos compartidos
-  S_POKEDEX_FMT,   // "POKEDEX %u/151"
+  S_POKEDEX_FMT,   // "POKEDEX %u/%u" (registrados / DEX_COUNT)
   S_NAME_FMT,      // "%s%s Nv.%u"
   // dialogo soltar
   S_RELEASE_FMT, S_YES, S_NO,
@@ -54,6 +54,14 @@ enum StrId : uint8_t {
   S_EVO_Q, S_EVO_KEEP, S_FAR_Q, S_FAR_GO, S_FAR_STAY,
   S_CHOOSE_STARTER,  // titulo de la eleccion del inicial (primera vez)
   S_NO_SPRITES, S_LOAD_SPRITES,  // aviso cuando falta el sprite en la SD
+  // ficha: pagina de bateria
+  S_BATTERY, S_BAT_CHARGING, S_BAT_ON_BAT, S_BAT_NONE, S_BAT_LEFT, S_BAT_FULL_IN,
+  // pokemon guardados en la pokedex (se retiran en vez de despedirse)
+  S_SUMMON, S_STORED, S_OVERWRITE_Q, S_OVERWRITE_GO, S_LET_GO,
+  S_SEE_YOU_SOON,   // ceremonia al guardarlo: volveras a verlo
+  // region de los huevos: "TODAS" y titulo de la pantalla al salir un huevo nuevo
+  S_GEN_ALL, S_GEN_Q,
+  S_EVO_NEW,  // selector de ramas: la evolucion aun no esta en la Pokedex
   STR_COUNT
 };
 

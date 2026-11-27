@@ -15,9 +15,13 @@ Genera /mons/pNNN.bin (y psNNN.bin shiny) en formato TPK2 multi-accion:
 Acciones: 0 Idle, 1 WalkL, 2 WalkR, 3 Sleep, 4 Eat, 5 Hurt, 6 Attack,
 7 Pose, 8 Hop, 9 Nod, 10 DeepBreath, 11 Sit. Las que falten se omiten.
 
-  python3 tools/pack_pmd.py             # los 151, normal + shiny
-  python3 tools/pack_pmd.py 7 25        # dex concretos
-  python3 tools/pack_pmd.py normal 1 4  # solo normales
+  python3 tools/pack_pmd.py               # toda la pokedex (DEX_COUNT), normal + shiny
+  python3 tools/pack_pmd.py 7 25          # dex concretos
+  python3 tools/pack_pmd.py 152-493       # un rango (p. ej. solo las regiones nuevas)
+  python3 tools/pack_pmd.py normal 1 4    # solo normales
+  python3 tools/pack_pmd.py --skip 152-493  # salta los que ya esten empaquetados
+
+Los PNG descargados quedan en tools/pmd_cache/ (no se vuelven a bajar).
 """
 import os
 import struct
@@ -25,6 +29,9 @@ import sys
 import urllib.request
 import xml.etree.ElementTree as ET
 from PIL import Image
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from dex_data import DEX_COUNT
 
 OUT = os.path.join(os.path.dirname(__file__), 'sdcard', 'mons')
 CACHE = os.path.join(os.path.dirname(__file__), 'pmd_cache')
@@ -149,17 +156,36 @@ def pack(dexnum, shiny=False):
           f"{len(pal)} colores, {kb:.0f} KB")
 
 
+def parse_nums(args):
+    nums = []
+    for a in args:
+        if a.isdigit():
+            nums.append(int(a))
+        elif '-' in a and all(p.isdigit() for p in a.split('-', 1)):
+            lo, hi = map(int, a.split('-', 1))
+            nums.extend(range(lo, hi + 1))
+    return nums or list(range(1, DEX_COUNT + 1))
+
+
 if __name__ == '__main__':
     args = sys.argv[1:]
     solo_normal = 'normal' in args
-    nums = [int(a) for a in args if a.isdigit()] or list(range(1, 152))
+    skip = '--skip' in args
+    nums = parse_nums(args)
     fallos = []
+    hechos = saltados = 0
     for n in nums:
         for sh in ([False] if solo_normal else [False, True]):
+            out = os.path.join(OUT, f'p{"s" if sh else ""}{n:03d}.bin')
+            if skip and os.path.exists(out):
+                saltados += 1
+                continue
             try:
                 print(f"#{n:03d}{' shiny' if sh else ''}")
                 pack(n, sh)
+                hechos += 1
             except Exception as e:
                 print(f"  FALLO: {e}")
                 fallos.append((n, sh))
+    print(f"{hechos} empaquetados, {saltados} ya estaban")
     print(f"FALLOS: {fallos}" if fallos else "TODOS EMPAQUETADOS")

@@ -1,6 +1,10 @@
 #include "pet.h"
 #include "dex.h"
 #include "audio.h"
+#include "sdmon.h"
+
+// la ficha cabe en un hueco de la caja de la SD (4 bytes de cabecera)
+static_assert(sizeof(StoredPet) <= BOX_SLOT - 4, "StoredPet no cabe en BOX_SLOT");
 
 void Pet::begin() {
   prefs.begin("tamapoke", false);
@@ -15,15 +19,17 @@ void Pet::begin() {
 
 void Pet::newEgg() {
   ceremony = CER_NONE;
+  ceremonyStored = false;
   neglectTicks = 0;
   weight = 0;
   speciesId = -1;
   prevSpeciesId = -1;
   eggTarget = pickEggSpecies();  // especie oculta segun rareza y pokedex
   starterPick = (registeredCount() == 0);  // primera partida: el jugador elige inicial
+  eggGenPick = !starterPick;               // si no, elige la region del huevo
   // sorteo shiny: 1/48 base, mejor con despedida y con racha/vinculo altos
-  int shinyBase = (lastEnd == CER_FAREWELL ? 24 : 48) - careBonus();
-  if (shinyBase < 8) shinyBase = 8;
+  int shinyBase = (lastEnd == CER_FAREWELL ? EGG_SHINY_BLESSED : EGG_SHINY_ODDS) - careBonus();
+  if (shinyBase < EGG_SHINY_BEST) shinyBase = EGG_SHINY_BEST;
   eggShiny = (random(shinyBase) == 0);
   eggTaps = 0;
   fullness = 80;
@@ -65,7 +71,8 @@ void Pet::syncClock(uint32_t nowEpoch) {
   for (uint32_t i = 0; i < mins; i++) {
     ageMinutes++;
     if (isEgg()) {
-      if (ageMinutes >= 3) hatch();  // eclosiona en tu ausencia
+      // eclosiona en tu ausencia, salvo si aun no has elegido inicial
+      if (ageMinutes >= 3 && !starterPick && !eggGenPick) hatch();
       continue;
     }
     if (sleeping) {  // descanso: baja lento y con suelo, igual que en vivo
@@ -111,7 +118,10 @@ void Pet::tick() {
   ageMinutes++;
 
   if (isEgg()) {
-    if (ageMinutes >= 3) hatch();  // si no lo tocas, eclosiona solo a los 3 min
+    // si no lo tocas, eclosiona solo a los 3 min. NUNCA mientras se elige el
+    // inicial: antes eclosionaba con el sorteo previo (a veces Eevee o Pikachu)
+    // y la pantalla de eleccion seguia saliendo sin servir para nada.
+    if (ageMinutes >= 3 && !starterPick && !eggGenPick) hatch();
     return;
   }
 
@@ -149,8 +159,19 @@ void Pet::tick() {
       goodTicks = 0;
       if (trDef < 100) trDef++;
     }
+    // El vinculo tambien se forja con el cuidado sostenido: +1 cada
+    // BOND_GOOD_MIN minutos con las cuatro barras por encima de 40. Con 15,
+    // un dia entero bien cuidado da 96 puntos y lo deja practicamente al
+    // maximo. No pasa por addBond() a proposito: el tope diario de 8 existe
+    // para que no se farmee a base de caricias, y esto no se farmea, se gana
+    // manteniendolo bien.
+    if (++bondTicks >= BOND_GOOD_MIN) {
+      bondTicks = 0;
+      bond = clamp100(bond + 1);
+    }
   } else {
     goodTicks = 0;
+    bondTicks = 0;  // el descuido rompe la racha tambien para el vinculo
   }
 
   int dJoy = -1;
@@ -191,64 +212,120 @@ void Pet::flushSave() {
   if (pendingSave) save();
 }
 
-// quedan miembros sin registrar en la linea evolutiva de esta base?
-bool Pet::lineHasUnregistered(int16_t base) const {
-  int16_t cur = base;
-  for (int guard = 0; cur >= 1 && cur <= 151 && guard < 6; guard++) {
-    if (!isRegistered(cur)) return true;
-    if (cur == DEX_EEVEE) {
-      for (int16_t b = 134; b <= 136; b++)
-        if (!isRegistered(b)) return true;
-      return false;
-    }
-    cur = DEX_TBL[cur].evolvesTo;
+// evoluciones de una especie. NO dependen de la region de los huevos: la region
+// solo decide que sale del huevo, y evolucionar es la forma de conseguir las
+// evoluciones de otras regiones (Golbat -> Crobat aunque juegues "solo Kanto").
+uint8_t Pet::evoOptions(int16_t dex, int16_t *out, uint8_t *lvl) const {
+  if (dex < 1 || dex > DEX_COUNT) return 0;
+  const DexEntry &d = DEX_TBL[dex];
+  uint8_t n = 0;
+  for (uint8_t i = 0; i < d.evoCount && n < 8; i++) {
+    const DexEvo &e = DEX_EVO[d.evoFirst + i];
+    if (out) out[n] = e.to;
+    if (lvl) lvl[n] = e.level;
+    n++;
   }
+  return n;
+}
+
+uint8_t Pet::evoLevel(int16_t dex) const {
+  int16_t to[8];
+  uint8_t lv[8];
+  uint8_t n = evoOptions(dex, to, lv);
+  uint8_t m = 0;
+  for (uint8_t i = 0; i < n; i++)
+    if (m == 0 || lv[i] < m) m = lv[i];
+  return m;
+}
+
+// Sale de huevo si es de una region activa y es la primera de su linea. Unica
+// excepcion: si lo que va antes es un BEBE de una region no activa (Pichu,
+// Cleffa, Munchlax...), cuenta como primera: asi en "solo Kanto" sigue saliendo
+// Pikachu como en la version de 151. Una evolucion de un Pokemon de otra region
+// (Slowking, Crobat, Magnezone...) nunca sale de huevo: se consigue evolucionando.
+bool Pet::isEggCandidate(int16_t dex) const {
+  if (dex < 1 || dex > DEX_COUNT) return false;
+  const DexEntry &d = DEX_TBL[dex];
+  if (!genActive(d.gen)) return false;
+  if (d.prevo == 0) return true;
+  const DexEntry &p = DEX_TBL[d.prevo];
+  return !genActive(p.gen) && (p.flags & DEXF_BABY);
+}
+
+// quedan miembros sin registrar en la linea evolutiva de esta base? (recorre
+// todas las ramas: Eevee, Tyrogue, Wurmple...)
+static bool lineUnreg(const Pet &p, int16_t dex, int depth) {
+  if (depth > 6) return false;
+  if (!p.isRegistered(dex)) return true;
+  int16_t to[8];
+  uint8_t n = p.evoOptions(dex, to, nullptr);
+  for (uint8_t i = 0; i < n; i++)
+    if (lineUnreg(p, to[i], depth + 1)) return true;
   return false;
 }
 
+bool Pet::lineHasUnregistered(int16_t base) const {
+  return lineUnreg(*this, base, 0);
+}
+
 uint8_t Pet::eggRarity() const {
-  return (eggTarget >= 1 && eggTarget <= 151) ? DEX_TBL[eggTarget].rarity : R_COMUN;
+  return (eggTarget >= 1 && eggTarget <= DEX_COUNT) ? DEX_TBL[eggTarget].rarity : R_COMUN;
+}
+
+// cambia la region de la que salen los huevos. Si ahora mismo hay un huevo (sin
+// eclosionar ni en la eleccion de inicial), se vuelve a sortear con la nueva.
+void Pet::setEggGen(uint8_t gen) {
+  if (gen > DEX_MAX_GEN) gen = 0;
+  eggGen = gen;
+  if (isEgg() && !starterPick && ceremony == CER_NONE) eggTarget = pickEggSpecies();
+  save();
 }
 
 // elige la especie del huevo: tirada de rareza (mejorada por una despedida
 // completa, castigada por una escapada) y sesgo hacia lineas incompletas
 int16_t Pet::pickEggSpecies() {
-  // primera partida: inicial clasico
+  // primera partida: uno de los iniciales (de verdad lo decide el jugador en
+  // la pantalla de eleccion; esto es solo el valor provisional del huevo)
   if (registeredCount() == 0) {
-    return CLASSIC_DEX[random(NUM_CLASSIC_DEX)];
+    uint8_t g = eggGen <= DEX_MAX_GEN ? eggGen : 0;
+    return GEN_STARTERS[g][random(3)];
   }
 
   uint8_t tier = R_COMUN;
   if (lastEnd != CER_RUNAWAY) {
     bool blessed = (lastEnd == CER_FAREWELL);
-    int rare = (blessed ? 45 : 27) + careBonus();
-    int leg = (registeredCount() >= 25) ? (blessed ? 10 : 3) + careBonus() / 3 : 0;
+    int rare = (blessed ? EGG_RARE_PCT_BLESSED : EGG_RARE_PCT) + careBonus();
+    int leg = (registeredCount() >= EGG_LEG_MIN_REG)
+                ? (blessed ? EGG_LEG_PCT_BLESSED : EGG_LEG_PCT) + careBonus() / 3
+                : 0;
     int r = random(100);
     if (r < leg) tier = R_LEGENDARIO;
     else if (r < leg + rare) tier = R_RARO;
   }
 
   // candidatos del tier con linea incompleta; si no hay, baja de tier;
-  // si la pokedex del tier esta completa, vale cualquiera del tier
+  // si la pokedex del tier esta completa, vale cualquiera del tier.
+  // Solo formas base de las regiones activas (isEggCandidate). Se elige uno al
+  // azar sin guardar la lista (muestreo de reservorio: con 493 no cabe en pila).
   for (int pass = 0; pass < 2; pass++) {
     for (int t = tier; t >= R_COMUN; t--) {
-      int16_t cand[80];
-      int n = 0;
-      for (int16_t d = 1; d <= 151 && n < 80; d++) {
-        if (DEX_TBL[d].rarity != t) continue;
+      int16_t pick = 0;
+      uint16_t n = 0;
+      for (int16_t d = 1; d <= DEX_COUNT; d++) {
+        if (DEX_TBL[d].rarity != t || !isEggCandidate(d)) continue;
         if (pass == 0 && !lineHasUnregistered(d)) continue;
-        cand[n++] = d;
+        if (random(++n) == 0) pick = d;
       }
-      if (n > 0) return cand[random(n)];
+      if (pick) return pick;
     }
   }
   return CLASSIC_DEX[random(NUM_CLASSIC_DEX)];  // inalcanzable, por si acaso
 }
 
 void Pet::registerSpecies(int16_t dex) {
-  if (dex < 1 || dex > 151) return;
-  dexReg[(dex - 1) >> 3] |= (1 << ((dex - 1) & 7));
-  if (shiny) dexShinyReg[(dex - 1) >> 3] |= (1 << ((dex - 1) & 7));
+  if (dex < 1 || dex > DEX_COUNT) return;
+  dexBitSet(dexReg, dex, true);
+  if (shiny) dexBitSet(dexShinyReg, dex, true);
 }
 
 // la racha y el vinculo mejoran el sorteo del huevo (0..~14)
@@ -297,7 +374,7 @@ void Pet::checkMedals() {
   if (berryKnown) medals |= MED_BERRY;
   if (streak >= 7) medals |= MED_STREAK7;
   if (bond >= 100) medals |= MED_BOND;
-  if (DEX_TBL[speciesId].evolvesTo == 0) medals |= MED_FINAL;
+  if (isFinalForm(speciesId)) medals |= MED_FINAL;
   if (weight == 0 && level() >= 5 && careMistakes == 0) medals |= MED_FIT;
   uint16_t gained = medals & ~before;
   if (gained) {
@@ -329,18 +406,169 @@ uint16_t Pet::speStat() const {
   return isEgg() ? 0 : calcStat(DEX_TBL[speciesId].bSpe, geneSpe, level(), trSpe);
 }
 
+// La ficha vive en la SD; si aun queda en NVS (guardada sin tarjeta, o de antes
+// de la migracion), esa manda.
+bool Pet::getStored(int16_t dex, StoredPet &out) {
+  if (!isStored(dex)) return false;
+  char key[8];
+  snprintf(key, sizeof(key), "p%d", dex);
+  if (prefs.isKey(key)) return prefs.getBytes(key, &out, sizeof(out)) == sizeof(out);
+  return sdBoxRead(dex, &out, sizeof(out));
+}
+
+// Arranque con SD: pasa a la SD las fichas que sigan en NVS (version anterior o
+// guardadas sin tarjeta) y libera la NVS, que solo tiene 20 KB.
+void Pet::migrateBox() {
+  if (!sdReady) return;
+  uint16_t moved = 0, failed = 0;
+  for (int16_t d = 1; d <= DEX_COUNT; d++) {
+    if (!isStored(d)) continue;
+    char key[8];
+    snprintf(key, sizeof(key), "p%d", d);
+    if (!prefs.isKey(key)) continue;
+    StoredPet s = {}, chk = {};
+    if (prefs.getBytes(key, &s, sizeof(s)) != sizeof(s)) continue;
+    if (sdBoxWrite(d, &s, sizeof(s)) && sdBoxRead(d, &chk, sizeof(chk)) &&
+        memcmp(&s, &chk, sizeof(s)) == 0) {
+      prefs.remove(key);
+      moved++;
+    } else {
+      failed++;
+    }
+  }
+  if (moved || failed) Serial.printf("caja: %u fichas pasadas de NVS a la SD (%u fallos)\n", moved, failed);
+}
+
+uint16_t Pet::storedAtk(int16_t dex, const StoredPet &s) {
+  return calcStat(DEX_TBL[dex].bAtk, s.geneAtk, storedLevel(s), s.trAtk);
+}
+uint16_t Pet::storedDef(int16_t dex, const StoredPet &s) {
+  return calcStat(DEX_TBL[dex].bDef, s.geneDef, storedLevel(s), s.trDef);
+}
+uint16_t Pet::storedSpe(int16_t dex, const StoredPet &s) {
+  return calcStat(DEX_TBL[dex].bSpe, s.geneSpe, storedLevel(s), s.trSpe);
+}
+
 uint16_t Pet::registeredCount() const {
+  return registeredInGen(0);
+}
+
+uint16_t Pet::registeredInGen(uint8_t gen) const {
+  if (gen > DEX_MAX_GEN) gen = 0;
   uint16_t n = 0;
-  for (int i = 1; i <= 151; i++)
+  for (int i = GEN_FIRST[gen]; i <= GEN_LAST[gen]; i++)
     if (isRegistered(i)) n++;
   return n;
+}
+
+// Pruebas: rellena la pokedex entera. Con withShiny marca ademas la variante
+// shiny de cada especie. No toca a los guardados ni al companero actual.
+void Pet::fillDex(bool withShiny) {
+  for (int16_t d = 1; d <= DEX_COUNT; d++) {
+    dexBitSet(dexReg, d, true);
+    if (withShiny) dexBitSet(dexShinyReg, d, true);
+  }
+  checkMedals();
+  save();
+}
+
+void Pet::clearDex() {
+  memset(dexReg, 0, sizeof(dexReg));
+  memset(dexShinyReg, 0, sizeof(dexShinyReg));
+  save();
+}
+
+uint16_t Pet::storedCount() const {
+  uint16_t n = 0;
+  for (int i = 1; i <= DEX_COUNT; i++)
+    if (isStored(i)) n++;
+  return n;
+}
+
+// Retira el companero actual a su hueco de la Pokedex. Se conserva lo que le
+// hace unico (edad, genes, entrenamiento, vinculo, medallas, apodo); las
+// necesidades no, porque al invocarlo vuelve descansado.
+void Pet::storeCurrent() {
+  if (isEgg() || speciesId < 1 || speciesId > DEX_COUNT) return;
+
+  StoredPet s = {};
+  s.ageMinutes = ageMinutes;
+  s.geneAtk = geneAtk; s.geneDef = geneDef; s.geneSpe = geneSpe;
+  s.trAtk = trAtk; s.trDef = trDef; s.trSpe = trSpe;
+  s.bond = bond;
+  s.medals = medals;
+  s.weight = weight;
+  s.careMistakes = careMistakes;
+  s.flags = (shiny ? 1 : 0) | (berryKnown ? 2 : 0);
+  strncpy(s.nick, nick, sizeof(s.nick) - 1);
+
+  // a la SD; sin tarjeta (o si falla) a NVS, y migrateBox() la pasa luego
+  char key[8];
+  snprintf(key, sizeof(key), "p%d", speciesId);
+  if (sdBoxWrite(speciesId, &s, sizeof(s))) {
+    if (prefs.isKey(key)) prefs.remove(key);  // una ficha vieja en NVS mandaria
+  } else {
+    prefs.putBytes(key, &s, sizeof(s));
+  }
+  dexBitSet(dexStored, speciesId, true);
+  save();
+}
+
+// Saca de la Pokedex un Pokemon guardado y lo convierte en el actual. Vuelve
+// descansado (barras llenas) pero con su historia intacta.
+bool Pet::summon(int16_t dex) {
+  if (!isStored(dex)) return false;
+
+  StoredPet s = {};
+  if (!getStored(dex, s)) return false;
+
+  speciesId = dex;
+  prevSpeciesId = -1;
+  ageMinutes = s.ageMinutes;
+  geneAtk = s.geneAtk; geneDef = s.geneDef; geneSpe = s.geneSpe;
+  trAtk = s.trAtk; trDef = s.trDef; trSpe = s.trSpe;
+  bond = s.bond;
+  medals = s.medals;
+  weight = s.weight;
+  careMistakes = s.careMistakes;
+  shiny = (s.flags & 1);
+  berryKnown = (s.flags & 2);
+  strncpy(nick, s.nick, sizeof(nick) - 1);
+  nick[sizeof(nick) - 1] = 0;
+
+  // estado vivo: llega descansado y sin ceremonias ni aplazamientos pendientes
+  fullness = 80; joy = 80; energy = 80; hygiene = 100;
+  poops = 0;
+  sleeping = false;
+  ceremony = CER_NONE;
+  eggTaps = 0;
+  neglectTicks = 0;
+  goodTicks = 0;
+  bondTicks = 0;
+  bondToday = 0;
+  mistakeCooldown = 0;
+  evoDeclinedLv = 0;
+  farDeclinedAge = 0;
+  newMedal = 0;
+
+  // el hueco queda libre: ya no esta guardado, esta contigo
+  // (el registro de la SD se queda, pero sin el bit no cuenta)
+  dexBitSet(dexStored, dex, false);
+  char key[8];
+  snprintf(key, sizeof(key), "p%d", dex);
+  if (prefs.isKey(key)) prefs.remove(key);
+
+  registerSpecies(dex);
+  sfxPlay(SFX_HATCH);
+  save();
+  return true;
 }
 
 // forma final que ya cumplio su ciclo (7 dias): lista para despedirse. La
 // despedida la dispara el usuario con el boton (no salta sola, para que la vea)
 bool Pet::canFarewellNow() const {
   return !isEgg() && !sleeping && ceremony == CER_NONE &&
-         DEX_TBL[speciesId].evolvesTo == 0 && ageMinutes >= FAREWELL_AGE_MIN;
+         isFinalForm(speciesId) && ageMinutes >= FAREWELL_AGE_MIN;
 }
 
 // abandono total durante 1h: lista para escaparse. La dispara el usuario con el
@@ -351,6 +579,8 @@ bool Pet::canRunawayNow() const {
 
 void Pet::startFarewell() {
   if (isEgg() || ceremony != CER_NONE) return;
+  storeCurrent();  // ya no desaparece: se retira a su hueco de la Pokedex
+  ceremonyStored = true;
   lastEnd = CER_FAREWELL;
   ceremony = CER_FAREWELL;
   ceremonyUntil = millis() + CEREMONY_MS;
@@ -360,6 +590,7 @@ void Pet::startFarewell() {
 }
 
 void Pet::startRunaway() {
+  ceremonyStored = false;
   if (isEgg() || ceremony != CER_NONE) return;
   lastEnd = CER_RUNAWAY;
   ceremony = CER_RUNAWAY;
@@ -368,8 +599,23 @@ void Pet::startRunaway() {
   save();
 }
 
+// Dejarlo marchar desde el dialogo de fin de ciclo: no se guarda en la Pokedex,
+// pero es una despedida en condiciones, asi que bendice el siguiente huevo igual
+// que guardarlo. Se diferencia de release() (pulsacion larga), que es neutro.
+void Pet::letGo() {
+  if (isEgg() || ceremony != CER_NONE) return;
+  ceremonyStored = false;
+  lastEnd = CER_FAREWELL;
+  ceremony = CER_FAREWELL;
+  ceremonyUntil = millis() + CEREMONY_MS;
+  heartUntil = ceremonyUntil;
+  sfxPlay(SFX_BYE);
+  save();
+}
+
 void Pet::release() {
   if (isEgg() || ceremony != CER_NONE) return;
+  ceremonyStored = false;
   lastEnd = CER_RELEASE;
   ceremony = CER_RELEASE;
   ceremonyUntil = millis() + CEREMONY_MS;
@@ -379,6 +625,8 @@ void Pet::release() {
 }
 
 void Pet::hatch() {
+  starterPick = false;  // por si eclosiona por otra via (comando HATCH): ya hay bicho
+  eggGenPick = false;
   speciesId = eggTarget;
   shiny = eggShiny;
   // genes del individuo: 90-110% por stat (cada crianza es unica)
@@ -387,8 +635,12 @@ void Pet::hatch() {
   geneSpe = 90 + random(21);
   trAtk = trDef = trSpe = 0;
   berryKnown = false;
-  bond = 0;          // vinculo, medallas y nombre son del individuo
+  bond = HATCH_BOND;  // vinculo, medallas y nombre son del individuo
   bondToday = 0;
+  // los aplazamientos son del bicho anterior: si no se limpian, el nuevo nace
+  // con la despedida ya "pospuesta para siempre"
+  evoDeclinedLv = 0;
+  farDeclinedAge = 0;
   medals = 0;
   newMedal = 0;
   nick[0] = 0;
@@ -404,24 +656,41 @@ void Pet::hatch() {
 // usuario tocando al bicho (evolve()), para que vea la transformacion.
 bool Pet::canEvolveNow() const {
   if (isEgg() || sleeping || ceremony != CER_NONE) return false;
-  const DexEntry &d = DEX_TBL[speciesId];
-  if (d.evolvesTo == 0) return false;
-  return level() >= (uint8_t)(d.evolveLevel + careMistakes) && lowestStat() >= 40;
+  uint8_t lv = evoLevel(speciesId);
+  if (lv == 0) return false;  // forma final (con las regiones activas)
+  return level() >= lv + careMistakes && lowestStat() >= 40;
 }
 
-void Pet::evolve() {
+uint8_t Pet::evoChoices(int16_t *out) const {
+  if (isEgg()) return 0;
+  int16_t to[8];
+  uint8_t lv[8];
+  uint8_t n = evoOptions(speciesId, to, lv), k = 0;
+  for (uint8_t i = 0; i < n; i++)
+    if (level() >= lv[i] + careMistakes) out[k++] = to[i];
+  return k;
+}
+
+void Pet::evolve(int16_t target) {
   if (!canEvolveNow()) return;
-  const DexEntry &d = DEX_TBL[speciesId];
-  prevSpeciesId = speciesId;
-  int16_t next = d.evolvesTo;
-  if (speciesId == DEX_EEVEE) {
-    // rama de Eevee: prefiere la evolucion que falte en la pokedex
-    int16_t opts[3];
-    int n = 0;
-    for (int16_t b = 134; b <= 136; b++)
-      if (!isRegistered(b)) opts[n++] = b;
-    next = n > 0 ? opts[random(n)] : (int16_t)(134 + random(3));
+  int16_t to[8];
+  uint8_t n = evoChoices(to);
+  if (n == 0) return;
+  // con ramas (Eevee, Tyrogue, Wurmple...) manda la eleccion del jugador; sin
+  // eleccion valida, al azar prefiriendo las que falten en la pokedex
+  int16_t next = 0;
+  for (uint8_t i = 0; i < n; i++)
+    if (to[i] == target) next = target;
+  if (!next) {
+    int16_t pick = 0, pickNew = 0;
+    uint8_t nAll = 0, nNew = 0;
+    for (uint8_t i = 0; i < n; i++) {
+      if (random(++nAll) == 0) pick = to[i];
+      if (!isRegistered(to[i]) && random(++nNew) == 0) pickNew = to[i];
+    }
+    next = pickNew ? pickNew : pick;
   }
+  prevSpeciesId = speciesId;
   speciesId = next;
   registerSpecies(speciesId);
   sfxPlay(SFX_EVOLVE);
@@ -566,14 +835,19 @@ void Pet::save() {
   prefs.putBool("shy", shiny);
   prefs.putBool("eshy", eggShiny);
   prefs.putBool("stpk", starterPick);
+  prefs.putBool("egpk", eggGenPick);
   prefs.putBytes("dexsh", dexShinyReg, sizeof(dexShinyReg));
+  prefs.putBytes("dexst", dexStored, sizeof(dexStored));
   prefs.putUInt("age", ageMinutes);
   prefs.putShort("dexn", speciesId);
   prefs.putShort("eggT2", eggTarget);
   prefs.putUChar("crack", eggTaps);
   prefs.putUChar("mist", careMistakes);
+  prefs.putUChar("evodn", evoDeclinedLv);   // "mantener forma" sobrevive al reinicio
+  prefs.putUInt("fardn", farDeclinedAge);   // "quedaros juntos" idem
   prefs.putBool("sleep", sleeping);
   prefs.putUChar("lend", lastEnd);
+  prefs.putUChar("egen", eggGen);
   if (lastSeenEpoch) prefs.putUInt("seen", lastSeenEpoch);
   prefs.putBytes("dexreg", dexReg, sizeof(dexReg));
   prefs.putUShort("strk", streak);
@@ -610,7 +884,9 @@ void Pet::load() {
   shiny = prefs.getBool("shy", false);
   eggShiny = prefs.getBool("eshy", false);
   starterPick = prefs.getBool("stpk", false);
+  eggGenPick = prefs.getBool("egpk", false);
   prefs.getBytes("dexsh", dexShinyReg, sizeof(dexShinyReg));
+  prefs.getBytes("dexst", dexStored, sizeof(dexStored));
   ageMinutes = prefs.getUInt("age", 0);
   if (prefs.isKey("dexn")) {
     speciesId = prefs.getShort("dexn", -1);
@@ -625,8 +901,12 @@ void Pet::load() {
   }
   eggTaps = prefs.getUChar("crack", 0);
   careMistakes = prefs.getUChar("mist", 0);
+  evoDeclinedLv = prefs.getUChar("evodn", 0);
+  farDeclinedAge = prefs.getUInt("fardn", 0);
   sleeping = prefs.getBool("sleep", false);
   lastEnd = prefs.getUChar("lend", CER_NONE);
+  eggGen = prefs.getUChar("egen", 0);
+  if (eggGen > DEX_MAX_GEN) eggGen = 0;
   prefs.getBytes("dexreg", dexReg, sizeof(dexReg));
   streak = prefs.getUShort("strk", 0);
   bestStreak = prefs.getUShort("bstrk", 0);

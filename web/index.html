@@ -28,6 +28,10 @@
          border-radius:10px; padding:.75rem 1rem; margin-top:1rem; max-height:220px; overflow:auto; white-space:pre-wrap; display:none; }
   .bar { height:10px; background:var(--track); border-radius:5px; overflow:hidden; margin-top:.75rem; display:none; }
   .bar > div { height:100%; width:0; background:var(--ok); transition: width .15s; }
+  .bar { height:16px; }
+  #prog { margin-top:.4rem; font-family: ui-monospace, monospace; font-size:.85rem;
+          color:#3a3a46; display:none; justify-content:space-between; gap:1rem; flex-wrap:wrap; }
+  #prog b { font-weight:600; }
   code { background:#0001; padding:.1em .4em; border-radius:5px; }
   a { color:var(--accent); }
   .note { font-size:.9rem; color:#6b6b76; }
@@ -36,7 +40,7 @@
 <body>
 <div class="wrap">
   <h1>🐢 TamaPoke</h1>
-  <p class="sub">A 151-Pokémon tamagotchi for the Waveshare ESP32-S3-Touch-AMOLED-1.75.
+  <p class="sub">A 493-Pokémon tamagotchi (generations 1–4) for the Waveshare ESP32-S3-Touch-AMOLED-1.75.
      Install it from your browser — no Arduino, no drivers.</p>
 
   <p class="unsupported" id="unsupported">
@@ -60,8 +64,9 @@
   <h2><span class="num">2</span>Load the sprites onto the microSD</h2>
   <div class="step">
     <p>Put a microSD into the board (it formats itself). Press <b>Connect board</b>
-       and then <b>Load sprites</b>: they download and copy over USB automatically
-       (~40 MB, a few minutes). Don't remove the card.</p>
+       and then <b>Load sprites</b>: they download and copy over USB automatically.
+       Only the sprites missing from the card are sent, so updating is quick; a
+       first full load is ~140 MB and takes a long while. Don't remove the card.</p>
     <p class="note">Close the step-1 install tab first (only one program can use
        the port at a time).</p>
     <div class="row">
@@ -69,8 +74,10 @@
       <button id="auto" disabled>⬇️ Load sprites</button>
     </div>
     <p class="note">Have your own <code>.bin</code> files? <label style="cursor:pointer;text-decoration:underline">pick them manually<input id="files" type="file" accept=".bin" multiple disabled hidden></label></p>
+    <p class="note">🔍 Check every sprite and evolution line in the <a href="visor.html" target="_blank">sprite viewer</a> (no board needed).</p>
     <p class="note">🎨 Want to make your own sprites? See <a href="https://github.com/socquique/TamaPoke#generate-and-load-the-sprites-yourself" target="_blank">how to generate &amp; load them</a> in the repo.</p>
     <div class="bar" id="bar"><div></div></div>
+    <div id="prog"><span id="progL"></span><span id="progR"></span></div>
     <pre id="log"></pre>
   </div>
 
@@ -86,6 +93,7 @@
 </div>
 
 <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js"></script>
+<script src="bundle.js"></script>
 <script>
 const log = (m) => { const el = document.getElementById('log'); el.style.display='block';
   el.textContent += m + '\n'; el.scrollTop = el.scrollHeight; };
@@ -107,56 +115,132 @@ async function readLine(timeoutMs = 6000) {
   }
 }
 
+// the board explains failures with a "SD: <reason>" line before "ERR"
+let lastReason = '';
 async function waitFor(token, timeoutMs = 6000) {
   const deadline = Date.now() + timeoutMs;
+  lastReason = '';
   while (Date.now() < deadline) {
     const l = await readLine(deadline - Date.now());
-    if (l === null) return false;
+    if (l === null) break;
     if (l === token) return true;
-    if (l === 'ERR') return false;
+    if (l.startsWith('SD: ')) lastReason = l.slice(4);
+    else if (l === 'ERR') { if (!lastReason) lastReason = 'board said ERR'; return false; }
   }
+  if (!lastReason) lastReason = 'no answer from the board';
   return false;
+}
+
+// after a half-sent file the board keeps waiting for the rest: let it give up
+// (5 s without data -> ERR) and drain, so the next PUT is not read as data
+async function resync() {
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline) {
+    const l = await readLine(Math.min(1500, deadline - Date.now()));
+    if (l === 'ERR') break;
+  }
+  lineBuf = '';
 }
 
 const enc = new TextEncoder();
 
 // sends one file to the board with the PUT protocol (name includes the mons/ prefix)
-async function sendOne(name, data) {
+// returns 'ok', 'rejected' (PUT refused, nothing sent) or 'failed' (broke halfway)
+async function sendOne(name, data, onProgress) {
   await writer.write(enc.encode(`PUT ${name} ${data.length}\n`));
-  if (!await waitFor('OK')) return false;
+  if (!await waitFor('OK', 10000)) return 'rejected';
   for (let i = 0; i < data.length; i += 2048) {
     await writer.write(data.slice(i, i + 2048));
-    if (!await waitFor('#')) return false;
+    if (!await waitFor('#', 15000)) return 'failed';
+    if (onProgress) onProgress(Math.min(i + 2048, data.length));
   }
-  return await waitFor('DONE', 30000);
+  return (await waitFor('DONE', 30000)) ? 'ok' : 'failed';
 }
 
-// splits the sprites.pak bundle (TPAK) into its individual files
-function parsePak(buf) {
-  const dv = new DataView(buf), td = new TextDecoder();
-  if (td.decode(new Uint8Array(buf, 0, 4)) !== 'TPAK') throw new Error('invalid bundle');
-  const count = dv.getUint16(4, true);
-  let off = 6; const items = [];
-  for (let i = 0; i < count; i++) {
-    const nl = dv.getUint8(off); off += 1;
-    const name = td.decode(new Uint8Array(buf, off, nl)); off += nl;
-    const size = dv.getUint32(off, true); off += 4;
-    items.push({ name, size });
+// asks the board what is already on the card (LS) -> { 'p001.bin': size, ... }
+async function listSd() {
+  await writer.write(enc.encode('LS\n'));
+  const have = {};
+  lastReason = '';
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    const l = await readLine(deadline - Date.now());
+    if (l === null || l === 'DONE') break;
+    if (l.startsWith('SD: ')) { lastReason = l.slice(4); continue; }
+    const m = l.match(/^(\S+) (\d+)$/);  // "name size"; other log lines are ignored
+    if (m) have[m[1].split('/').pop()] = +m[2];
   }
-  let pos = off;
-  for (const it of items) { it.data = new Uint8Array(buf, pos, it.size); pos += it.size; }
-  return items;
+  return have;
 }
 
+// ---- barra de progreso: porcentaje, archivos, MB, velocidad y tiempo restante ----
+const mb = n => (n / 1048576).toFixed(1);
+function fmtTime(sec) {
+  if (!isFinite(sec) || sec < 0) return '...';
+  sec = Math.round(sec);
+  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+  return h ? `${h} h ${m} min` : m ? `${m} min ${s} s` : `${s} s`;
+}
+function showProgress(frac, left, right) {
+  const bar = document.getElementById('bar'), prog = document.getElementById('prog');
+  bar.style.display = 'block';
+  prog.style.display = 'flex';
+  bar.firstElementChild.style.width = (Math.min(1, frac) * 100).toFixed(2) + '%';
+  document.getElementById('progL').innerHTML = left;
+  document.getElementById('progR').innerHTML = right;
+}
+
+// items: { name: 'mons/p001.bin', size, data? }. Si no trae data, el sprite se
+// descarga del servidor justo antes de mandarlo (uno a uno, ver bundle.js)
 async function sendAll(items) {
-  const bar = document.getElementById('bar'); bar.style.display = 'block';
-  const fill = bar.firstElementChild;
-  let done = 0, fail = 0;
+  const total = items.reduce((a, it) => a + (it.size || it.data.length), 0);
+  const t0 = performance.now();
+  let sent = 0, done = 0, fail = 0, lastPaint = 0, rejectedInARow = 0;
+  const paint = (force) => {
+    const now = performance.now();
+    if (!force && now - lastPaint < 250) return;  // no repintar en cada bloque de 2 KB
+    lastPaint = now;
+    const secs = (now - t0) / 1000, rate = sent / Math.max(secs, 0.001);
+    const eta = rate > 0 ? (total - sent) / rate : Infinity;
+    showProgress(sent / total,
+      `<b>${(sent / total * 100).toFixed(1)}%</b> · ${done}/${items.length} files · ${mb(sent)}/${mb(total)} MB`,
+      `${(rate / 1024).toFixed(0)} KB/s · ${done === items.length ? 'done in ' + fmtTime(secs) : fmtTime(eta) + ' left'}`);
+  };
   for (const it of items) {
-    if (!await sendOne(it.name, it.data)) { log('   failed ' + it.name); fail++; }
+    const base = sent;
+    if (!it.data) {
+      try {
+        it.data = await fetchMon(it.name.split('/').pop());
+      } catch (e) {
+        log(`STOPPED: could not download ${it.name}: ${e.message}`);
+        paint(true);
+        return;
+      }
+    }
+    // up to 2 retries; stop everything if the card is missing or full
+    let res = 'failed';
+    for (let attempt = 0; attempt < 3; attempt++) {
+      res = await sendOne(it.name, it.data, n => { sent = base + n; paint(false); });
+      if (res === 'ok') break;
+      log(`   ${it.name}: ${lastReason}${attempt < 2 ? ' (retrying)' : ''}`);
+      await resync();
+      if (/no hay microSD|llena/.test(lastReason)) break;
+    }
+    const ok = res === 'ok';
+    rejectedInARow = res === 'rejected' ? rejectedInARow + 1 : 0;
+    if (/no hay microSD|llena/.test(lastReason) || rejectedInARow >= 3) {
+      log(`STOPPED: the board cannot write to the microSD (${lastReason}). ` +
+          'Power off, insert the card (FAT32) until it clicks, power on and try again.');
+      paint(true);
+      return;
+    }
+    sent = base + it.data.length;
+    it.data = null;  // liberar memoria: ya esta en la tarjeta
+    if (!ok) { log('   failed ' + it.name); fail++; }
     done++;
-    fill.style.width = (done / items.length * 100) + '%';
+    paint(false);
   }
+  paint(true);
   log(`Done (${done - fail}/${items.length}). Restart the board (PWR button).`);
 }
 
@@ -177,16 +261,27 @@ document.getElementById('connect').onclick = async () => {
 document.getElementById('auto').onclick = async () => {
   if (!writer) { log('Connect the board first.'); return; }
   document.getElementById('auto').disabled = true;
-  log('Downloading sprite bundle (~58 MB)...');
-  let items;
+  // indice de los sprites del repositorio (tools/sdcard/mons, ver bundle.js)
+  let idx;
   try {
-    // sprites.pak servido desde el mismo origen (GitHub Pages) -> sin lios de CORS
-    const resp = await fetch('sprites.pak');
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
-    items = parsePak(await resp.arrayBuffer());
-  } catch (e) { log('Could not download sprites.pak: ' + e.message); return; }
-  log(`${items.length} sprites. Sending over USB...`);
-  await sendAll(items);
+    idx = await loadMonsIndex();
+  } catch (e) { log('Could not load the sprite list: ' + e.message); return; }
+  const items = idx.files.map(f => ({ name: 'mons/' + f.name, size: f.size }));
+  // only what is missing on the card (or changed size): updates don't resend everything
+  let todo = items;
+  try {
+    const have = await listSd();
+    if (lastReason && /no hay microSD/.test(lastReason)) {
+      log(`STOPPED: ${lastReason}. Power off, insert the card (FAT32) and try again.`);
+      return;
+    }
+    todo = items.filter(it => have[it.name.split('/').pop()] !== it.size);
+    log(`${items.length} sprites in total, ${items.length - todo.length} already on the card.`);
+  } catch (e) { log('Could not list the card, sending everything: ' + e.message); }
+  if (!todo.length) { log('Nothing to send: the card is up to date.'); return; }
+  const todoMb = mb(todo.reduce((a, it) => a + it.size, 0));
+  log(`Downloading and sending ${todo.length} files (${todoMb} MB) one by one...`);
+  await sendAll(todo);
 };
 
 document.getElementById('files').onchange = async (ev) => {

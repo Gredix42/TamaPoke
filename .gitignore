@@ -13,3 +13,25 @@ tools/demo_compare.js
 
 .DS_Store
 tools/pmd_cache/
+
+# --- locales, no se suben (fork con las gens 1-4) ---
+# paquete unico antiguo de la web (~137 MB, GitHub no admite >100 MB). Ya no se
+# usa: la web baja los sprites uno a uno de tools/sdcard/mons (que SI se suben)
+web/sprites.pak
+# copias de seguridad y restos locales
+backup_antes_gen1-4/
+pet - copia.h
+/TamaPoke/
+web/firmware/tamapoke.bin
+# caches regenerables
+tools/pokeapi_cache/
+# arduino-cli: build_web.ps1 usa arduino-cli.exe de la raiz (se baja aparte,
+# ~38 MB); las copias de Linux/Mac no hacen falta
+/arduino-cli.exe
+/arduino-cli
+tools/arduino-cli
+tools/bin/
+web/tamapoke.bin
+# _local\: todo lo que se queda en el PC y no se sube (arduino-cli.exe, build\,
+# copias de seguridad, caches...). Ver _local\LEEME.txt
+/_local/

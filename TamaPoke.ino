@@ -1,4 +1,4 @@
-// TamaPoke - tamagotchi pixel art inspirado en la gen 1
+// TamaPoke - tamagotchi pixel art con los Pokemon de la gen 1 a la DEX_MAX_GEN
 // para Waveshare ESP32-S3-Touch-AMOLED-1.75
 //
 // Librerias (Library Manager o repo de Waveshare):
@@ -24,7 +24,7 @@
 
 // Version del firmware. Subir este numero en cada release (y manifest.json para
 // el instalador web). Se muestra en la pantalla de ajustes y por serie al arrancar.
-#define FW_VERSION "1.2"
+#define FW_VERSION "1.3"
 
 Arduino_DataBus *bus = new Arduino_ESP32QSPI(
   LCD_CS, LCD_SCLK, LCD_SDIO0, LCD_SDIO1, LCD_SDIO2, LCD_SDIO3);
@@ -57,7 +57,11 @@ PmdMon galleryPmd;  // sprite grande de la vista detalle de la galeria (PMD/TPK2
 // galeria pokedex
 bool galleryOpen = false;
 bool galleryDirty = false;
-int galleryPage = 0;        // 10 paginas de 16
+int galleryPage = 0;        // pagina dentro del filtro activo (16 por pagina)
+// filtro de la galeria: 0 = Pokedex completa, 1..DEX_MAX_GEN = solo esa region.
+// Se elige con las flechas del pie; -1 = aun sin abrir (empieza en la region
+// de los huevos). Se recuerda mientras la placa este encendida.
+int8_t galleryGen = -1;
 int16_t galleryDetail = 0;  // dex en vista detalle, 0 = rejilla
 
 bool screenOff = false;       // pulsacion corta del boton PWR
@@ -65,7 +69,12 @@ bool cardOpen = false;        // ficha del bicho (deslizar vertical)
 bool kbOpen = false;          // teclado para renombrar al bicho
 char nameBuf[12] = "";
 uint8_t nameLen = 0;
-uint8_t cardPage = 0;         // 0 perfil, 1 stats+medallas
+// paginas de la ficha: 0 perfil, 1 combate, 2 medallas, 3 progreso
+#define CARD_PAGES 4
+uint8_t cardPage = 0;
+// la bateria tiene pantalla propia, a la IZQUIERDA de la principal: se llega
+// deslizando hacia la derecha (la galeria sigue a la derecha, deslizando izq.)
+bool batteryOpen = false;
 bool clockOpen = false;       // pantalla de ajuste de hora (deslizar abajo)
 int clockH = 12, clockM = 0;  // hora en edicion
 
@@ -126,11 +135,24 @@ static const uint8_t CRACK2[][2] = { {11,13},{12,14},{11,15},{20,12},{19,13},{20
 static const uint16_t STARS[][2] = { {120,140},{330,120},{370,210},{95,230},{280,90},{160,95} };
 
 bool wasPressed = false;
-// eleccion de inicial (primera partida): Bulbasaur / Charmander / Squirtle, 3 filas
-static const int16_t STARTER_DEX[3] = { 1, 4, 7 };
-#define STARTER_ROW_Y 110
+// eleccion de inicial (primera partida o tras WIPE): 3 filas con los iniciales
+// de una region y, debajo, un selector "< KANTO >" para cambiar de region
+// (GEN_STARTERS de dex.h: Kanto, Johto, Hoenn, Sinnoh)
+uint8_t starterGen = 1;  // region que se esta viendo en la pantalla de eleccion
+#define STARTER_DEX (GEN_STARTERS[starterGen])
+#define STARTER_ROW_Y 104
 #define STARTER_ROW_H 70
 #define STARTER_ROW_GAP 8
+#define STARTER_GEN_Y 348        // selector de region bajo las 3 filas
+#define STARTER_GEN_H 46
+#define STARTER_GEN_X 113
+#define STARTER_GEN_W 240
+// huevo nuevo: pantalla "Region del huevo" con una fila por opcion (TODAS + regiones)
+#define EGG_GEN_X 93
+#define EGG_GEN_W 280
+#define EGG_GEN_Y 96
+#define EGG_GEN_H 52
+#define EGG_GEN_GAP 8
 // boton-CTA de evolucion (centrado, mitad de pantalla)
 #define EVO_BTN_W 256
 #define EVO_BTN_H 64
@@ -141,6 +163,35 @@ static const int16_t STARTER_DEX[3] = { 1, 4, 7 };
 #define FAR_BTN_H 58
 #define FAR_BTN_X (CX - FAR_BTN_W / 2)
 #define FAR_BTN_Y 176
+
+// Dialogo de decision. Dos variantes: 2 opciones (evolucion, sustituir) y 3
+// (fin de ciclo: guardar / quedarse / soltar), que necesita mas alto.
+#define DLG_BH 52
+#define DLG_Y 156
+#define DLG_H 188
+#define DLG_B1 206
+#define DLG_B2 268
+#define DLG3_Y 128
+#define DLG3_H 250
+#define DLG3_B1 176
+#define DLG3_B2 234
+#define DLG3_B3 292
+
+// Boton INVOCAR en la vista de detalle de la galeria (solo si esta guardado).
+// Ancho limitado por la pantalla redonda: a la altura del boton (y 360-412)
+// solo hay unos 260 px utiles de cuerda antes de salirse del circulo.
+#define GAL_SUM_W 260
+#define GAL_SUM_H 52
+#define GAL_SUM_X (CX - GAL_SUM_W / 2)
+#define GAL_SUM_Y 360
+
+// Boton de despedida dentro de la ficha (pagina de perfil, bajo el vinculo).
+// Permite despedirse cuando ya se pospuso con "quedaros juntos": el CTA dorado
+// de la pantalla principal no reaparece hasta pasado un dia, este si.
+#define CARD_FAR_W 274
+#define CARD_FAR_H 38
+#define CARD_FAR_X (CX - CARD_FAR_W / 2)
+#define CARD_FAR_Y 320
 // el CST9217 avisa por el pin INT cuando hay datos tactiles; lo usamos para no
 // leer el bus I2C mientras el chip esta dormido (esa lectura se colgaba ~1s)
 volatile bool gTouchIrq = false;
@@ -154,6 +205,11 @@ uint32_t holdStart = 0;     // pulsacion larga sobre el bicho
 uint32_t confirmUntil = 0;  // dialogo "soltar?" activo hasta este millis
 uint8_t choiceKind = 0;     // dialogo de decision: 0 ninguno, 1 evolucion, 2 despedida
 uint32_t choiceUntil = 0;   // se cierra solo a este millis
+int16_t pendingSummon = 0;  // dex a invocar, a la espera de confirmar la sustitucion
+// evolucion con ramas (Eevee, Slowpoke, Tyrogue...): el jugador elige en el
+// dialogo con un selector "< SLOWKING >". Con una sola rama, dialogo normal.
+int16_t evoOpts[8];
+uint8_t evoN = 0, evoSel = 0;
 int16_t tX0, tY0, tXl, tYl; // gesto en curso (inicio y ultima posicion)
 uint32_t tStart = 0;
 bool holdFired = false;
@@ -165,7 +221,7 @@ void setup() {
   // monitor serie abierto en el host (el bufer TX del USB CDC se llena
   // y nadie lo vacia) -> con timeout 0 los mensajes se descartan
   Serial.setTxTimeoutMs(0);
-  Serial.printf("TamaPoke fw v%s\n", FW_VERSION);
+  Serial.printf("TamaPoke fw v%s  --  escribe HELP para ver los comandos\n", FW_VERSION);
   loadLang();  // idioma guardado (ES por defecto)
   Wire.begin(IIC_SDA, IIC_SCL);
   // CST9217 (tactil), AXP2101 (PMU) y PCF85063 (RTC) comparten este bus I2C.
@@ -203,6 +259,7 @@ void setup() {
   pet.begin();
   sdBegin();
   thumbs.load();
+  pet.migrateBox();  // fichas guardadas: de NVS a la SD (version anterior / sin tarjeta)
 
   // reloj real: aplica el tiempo que estuvo apagado
   rtcBegin();
@@ -223,7 +280,15 @@ void setup() {
 
 // carga/descarga el sprite de SD cuando cambia la especie
 void ensureMon() {
-  if (pet.speciesId == monFor && monShinyFor == pet.shiny && !sdDirty) return;
+  // tras una carga por USB: recargar miniaturas y sprite cuando deje de llegar
+  // material (no tras cada archivo: eso frenaba y desincronizaba la carga)
+  if (sdThumbsDirty && !sdTransferActive()) {
+    sdThumbsDirty = false;
+    thumbs.load();
+    galleryDirty = true;
+  }
+  if (pet.speciesId == monFor && monShinyFor == pet.shiny &&
+      (!sdDirty || sdTransferActive())) return;
   sdDirty = false;
   monFor = pet.speciesId;
   monShinyFor = pet.shiny;
@@ -325,6 +390,54 @@ void updateBrightness(uint32_t now) {
 
 // ---------- consola serie (provision de SD + depuracion) ----------
 
+// Menu de la consola serie: se imprime con HELP (o ? / MENU) y al arrancar.
+void printSerialMenu() {
+  Serial.println();
+  Serial.println("=== TamaPoke - consola serie (115200) ===");
+  Serial.println("Los comandos no distinguen mayusculas. Enter para enviar.");
+  Serial.println();
+  Serial.println("-- Estado --");
+  Serial.println("  STATS        estado completo: stats, genes, entrenamiento, racha, medallas");
+  Serial.println("  REG          lista de la pokedex de criados");
+  Serial.println("  HEALTH       uptime y memoria libre (para el soak test)");
+  Serial.println("  BAT          diagnostico de bateria: tension, medidor, carga");
+  Serial.println("  TIME         hora actual del RTC");
+  Serial.println();
+  Serial.println("-- Cambiar al bicho --");
+  Serial.println("  LVL <n>      fija el nivel, p.ej. LVL 30");
+  Serial.println("  SPEC <dex>   cambia de especie, p.ej. SPEC 25 (Pikachu)");
+  Serial.println("  NICK <txt>   le pone apodo (respeta mayusculas)");
+  Serial.println("  SHINY        alterna la variante shiny");
+  Serial.println("  HATCH        eclosiona el huevo al momento");
+  Serial.println();
+  Serial.println("-- Fin de ciclo --");
+  Serial.println("  BYE          guarda en la pokedex (bendice el siguiente huevo)");
+  Serial.println("  BYE FORCE    igual, sustituyendo al que ya hubiera guardado");
+  Serial.println("  RUN          escapada por abandono (maldice el siguiente huevo)");
+  Serial.println("  ABANDON      deja las 4 barras a cero, listo para escaparse");
+  Serial.println("  WIPE         RESET DE FABRICA: borra la partida y reinicia");
+  Serial.println();
+  Serial.println("-- Pruebas --");
+  Serial.println("  EGGS         simula 20 tiradas de huevo y muestra que saldria");
+  Serial.println("  FILLDEX      registra la pokedex entera (FILLDEX SHINY tambien los shiny)");
+  Serial.println("  FILLDEX CLEAR   vacia la pokedex");
+  Serial.println("  CAREDAY      simula un dia mas de racha");
+  Serial.println("  GAL          abre o cierra la galeria");
+  Serial.println("  BEEP         prueba de audio");
+  Serial.println("  LANG [xx]    idioma: ES EN FR DE IT PT (sin argumento, lo muestra)");
+  Serial.println("  GEN [n]      region de los huevos: 0 todas, 1 Kanto, 2 Johto... (sin argumento, la muestra)");
+  Serial.println("  TIME <epoch> fija hora en RTC y partida (epoch = hora LOCAL)");
+  Serial.println("  RTCSET <ep>  fija solo el RTC (simular apagados)");
+  Serial.println();
+  Serial.println("-- Tarjeta SD --");
+  Serial.println("  LS           lista los archivos de la SD");
+  Serial.println("  SDINFO       estado de la microSD (montada, tamano, libre, archivos)");
+  Serial.println("  PUT <ruta> <bytes>   recibe un archivo (lo usa send_sd.py)");
+  Serial.println();
+  Serial.println("  HELP         vuelve a mostrar este menu");
+  Serial.println("=========================================");
+}
+
 void handleSerial() {
   if (!Serial.available()) return;
   String line = Serial.readStringUntil('\n');
@@ -332,40 +445,50 @@ void handleSerial() {
   if (line.length() == 0) return;
   if (sdSerialCommand(line)) return;
 
-  if (line == "HATCH") {
+  // Los comandos se comparan en mayusculas para aceptarlos tal cual se escriban;
+  // los argumentos se leen de "line" para no destrozar mayusculas en NICK.
+  String cmd = line;
+  cmd.toUpperCase();
+
+  if (cmd == "HELP" || cmd == "?" || cmd == "MENU") {
+    printSerialMenu();
+  } else if (cmd == "HATCH") {
     pet.eggTap(); pet.eggTap(); pet.eggTap();
     Serial.println("DONE");
-  } else if (line.startsWith("SPEC ")) {
+  } else if (cmd.startsWith("SPEC ")) {
     int n = line.substring(5).toInt();
     if (n >= 1 && n <= DEX_COUNT) {
       pet.prevSpeciesId = pet.speciesId;
       pet.speciesId = n;
+      pet.registerSpecies(n);  // como si lo hubieras criado: cuenta en la Pokedex
+      pet.forceSave();  // sin esto, un reinicio revierte el cambio
       Serial.printf("especie #%d %s\n", n, DEX_TBL[n].name);
     }
     Serial.println("DONE");
-  } else if (line.startsWith("LVL ")) {
+  } else if (cmd.startsWith("LVL ")) {
     pet.ageMinutes = (uint32_t)line.substring(4).toInt() * MINUTES_PER_LEVEL;
+    pet.forceSave();
     Serial.println("DONE");
-  } else if (line.startsWith("TIME ")) {
+  } else if (cmd.startsWith("TIME ")) {
     uint32_t e = (uint32_t)line.substring(5).toInt();
     rtcSetEpoch(e);
     pet.setClock(e);
     Serial.printf("rtc=%u\n", rtcEpoch());
     Serial.println("DONE");
-  } else if (line.startsWith("RTCSET ")) {  // solo RTC (simular apagados en pruebas)
+  } else if (cmd.startsWith("RTCSET ")) {  // solo RTC (simular apagados en pruebas)
     rtcSetEpoch((uint32_t)line.substring(7).toInt());
     Serial.printf("rtc=%u\n", rtcEpoch());
     Serial.println("DONE");
-  } else if (line == "TIME") {
+  } else if (cmd == "TIME") {
     Serial.printf("rtc=%u\n", rtcEpoch());
     Serial.println("DONE");
-  } else if (line == "GAL") {
+  } else if (cmd == "GAL") {
     galleryOpen = !galleryOpen;
     galleryDetail = 0;
     galleryDirty = true;
     if (!galleryOpen) galleryPmd.unload();
     Serial.println("DONE");
-  } else if (line == "EGGS") {
+  } else if (cmd == "EGGS") {
     // simula 20 tiradas de huevo (no cambia el estado del juego)
     for (int i = 0; i < 20; i++) {
       int16_t d = pet.pickEggSpecies();
@@ -373,48 +496,105 @@ void handleSerial() {
     }
     Serial.println();
     Serial.println("DONE");
-  } else if (line == "SHINY") {  // alterna shiny del actual (pruebas)
+  } else if (cmd == "SHINY") {  // alterna shiny del actual (pruebas)
     pet.shiny = !pet.shiny;
+    pet.forceSave();
     Serial.printf("shiny=%d\n", pet.shiny);
     Serial.println("DONE");
-  } else if (line.startsWith("NICK ")) {
+  } else if (cmd.startsWith("NICK ")) {
     pet.rename(line.substring(5).c_str());
     Serial.printf("nick=%s\n", pet.nick);
     Serial.println("DONE");
-  } else if (line == "CAREDAY") {  // simula un dia nuevo cuidado (pruebas)
+  } else if (cmd == "CAREDAY") {  // simula un dia nuevo cuidado (pruebas)
     pet.setClock(pet.lastSeenEpoch + 86400);
     pet.caress();
     Serial.printf("streak=%u bond=%u medals=0x%X\n", pet.streak, pet.bond, pet.medals);
     Serial.println("DONE");
-  } else if (line == "BYE") {
-    pet.startFarewell();
+  } else if (cmd == "BYE" || cmd == "BYE FORCE") {
+    // El aviso de sustitucion vive en el dialogo tactil; por consola no hay
+    // dialogo posible, asi que aqui se avisa y se exige BYE FORCE.
+    if (!pet.isEgg() && pet.isStored(pet.speciesId) && cmd != "BYE FORCE") {
+      Serial.printf("ya tienes un #%d guardado. Usa BYE FORCE para sustituirlo\n",
+                    pet.speciesId);
+    } else {
+      pet.startFarewell();
+    }
     Serial.println("DONE");
-  } else if (line == "RUN") {
+  } else if (cmd == "RUN") {
     pet.startRunaway();
     Serial.println("DONE");
-  } else if (line == "BEEP") {
+  } else if (cmd == "BEEP") {
     sfxPlay(SFX_HATCH);  // prueba de audio
     Serial.println("DONE");
-  } else if (line == "ABANDON") {
+  } else if (cmd == "ABANDON") {
     pet.dbgRunawayReady();  // fuerza el estado "lista para escaparse" (test del boton)
     Serial.println("DONE");
-  } else if (line == "WIPE") {
+  } else if (cmd == "WIPE") {
     pet.factoryReset();     // borra NVS y reinicia -> partida nueva (eleccion de inicial)
     Serial.println("DONE");
     delay(100);
     ESP.restart();
-  } else if (line == "REG") {
-    Serial.printf("pokedex %u/151:", pet.registeredCount());
-    for (int i = 1; i <= 151; i++)
+  } else if (cmd.startsWith("FILLDEX")) {  // pruebas: rellenar la pokedex
+    String arg = cmd.substring(7);
+    arg.trim();
+    if (arg == "CLEAR") {
+      pet.clearDex();
+      Serial.println("pokedex vaciada");
+    } else {
+      bool sh = (arg == "SHINY");
+      pet.fillDex(sh);
+      Serial.printf("pokedex al completo (%s)\n", sh ? "con shiny" : "solo normales");
+    }
+    Serial.printf("registrados=%u\n", pet.registeredCount());
+    Serial.println("DONE");
+  } else if (cmd == "LANG" || cmd.startsWith("LANG ")) {
+    static const char *CODES[LANG_COUNT] = { "ES", "EN", "FR", "DE", "IT", "PT" };
+    String a = cmd.substring(4);
+    a.trim();
+    if (a.length()) {
+      int sel = -1;
+      for (int i = 0; i < LANG_COUNT; i++)
+        if (a == CODES[i]) sel = i;
+      if (sel < 0 && a.toInt() >= 1 && a.toInt() <= LANG_COUNT) sel = a.toInt() - 1;
+      if (sel >= 0) setLang((Lang)sel);
+      else Serial.println("idioma no reconocido");
+    }
+    Serial.printf("idioma=%s (", CODES[gLang]);
+    for (int i = 0; i < LANG_COUNT; i++) Serial.printf("%s%s", i ? " " : "", CODES[i]);
+    Serial.println(")");
+    Serial.println("DONE");
+  } else if (cmd == "GEN" || cmd.startsWith("GEN ")) {  // region de los huevos
+    String a = cmd.substring(3);
+    a.trim();
+    if (a.length()) {
+      int g = a.toInt();
+      if (g >= 0 && g <= DEX_MAX_GEN && (g > 0 || a == "0")) {
+        pet.setEggGen(g);  // si es huevo, lo re-sortea; el companero no cambia
+      } else {
+        Serial.println("region no valida");
+      }
+    }
+    Serial.printf("gen=%u (%s)  0=todas", pet.eggGen, pet.eggGen ? GEN_NAME[pet.eggGen] : "todas");
+    for (int g = 1; g <= DEX_MAX_GEN; g++) Serial.printf(" %d=%s", g, GEN_NAME[g]);
+    Serial.println();
+    Serial.println("DONE");
+  } else if (cmd == "BAT") {  // diagnostico del PMU: lecturas crudas
+    Serial.printf("mv=%u conectada=%d gauge=%d pct_usado=%d cargando=%d usb=%d fase=%s\n",
+                  batVoltageMv(), batConnected(), batGaugePercent(),
+                  batPercent(), batCharging(), usbPresent(), batChargePhase());
+    Serial.println("DONE");
+  } else if (cmd == "REG") {
+    Serial.printf("pokedex %u/%u:", pet.registeredCount(), DEX_COUNT);
+    for (int i = 1; i <= DEX_COUNT; i++)
       if (pet.isRegistered(i)) Serial.printf(" %d", i);
     Serial.println();
     Serial.println("DONE");
-  } else if (line == "HEALTH") {
+  } else if (cmd == "HEALTH") {
     Serial.printf("up=%lus heap=%u min=%u sd=%d mon=%d\n",
                   (unsigned long)(millis() / 1000), ESP.getFreeHeap(),
                   ESP.getMinFreeHeap(), sdReady, pmd.loaded || mon.loaded);
     Serial.println("DONE");
-  } else if (line == "STATS") {
+  } else if (cmd == "STATS") {
     Serial.printf("spec=%d nv=%u com=%u fel=%u ene=%u lim=%u desc=%u sd=%d mon=%d bat=%d usb=%d rtc=%u\n",
                   pet.speciesId, pet.level(), pet.fullness, pet.joy, pet.energy,
                   pet.hygiene, pet.careMistakes, sdReady, mon.loaded,
@@ -427,6 +607,8 @@ void handleSerial() {
                   pet.shiny, pet.streak, pet.bestStreak, pet.bond, pet.medals,
                   pet.totalMedals, pet.nick);
     Serial.println("DONE");
+  } else {
+    Serial.printf("comando desconocido: %s  (escribe HELP)\n", line.c_str());
   }
 }
 
@@ -495,8 +677,9 @@ void handleTouch() {
 void openClock();  // prototipo
 
 void onSwipeV(int dir) {
-  if (pet.awaitingStarter()) return;  // bloqueado durante la eleccion de inicial
+  if (pet.awaitingStarter() || pet.awaitingEggGen()) return;  // bloqueado mientras se elige
   if (gameOpen || galleryOpen || kbOpen || sackOpen || pet.ceremony) return;
+  if (batteryOpen) { batteryOpen = false; return; }
   if (clockOpen) { clockOpen = false; return; }
   if (cardOpen) {
     if (dir < 0) cardOpen = false;  // arriba cierra la ficha
@@ -510,21 +693,32 @@ void onSwipeV(int dir) {
   }
 }
 
+int galPages();               // prototipo (paginacion de la galeria, mas abajo)
+
 // deslizar: dir +1 = hacia la derecha
 void onSwipe(int dir) {
-  if (pet.awaitingStarter()) return;  // bloqueado durante la eleccion de inicial
+  if (pet.awaitingStarter() || pet.awaitingEggGen()) return;  // bloqueado mientras se elige
   if (gameOpen || kbOpen || clockOpen) return;
+  if (batteryOpen) {              // solo se sale volviendo hacia la izquierda
+    if (dir < 0) batteryOpen = false;
+    return;
+  }
   if (cardOpen) {  // dentro de la ficha: cambiar entre las 4 paginas
     int p = (int)cardPage + (dir > 0 ? -1 : 1);  // izquierda avanza
-    cardPage = p < 0 ? 0 : (p > 3 ? 3 : p);
+    cardPage = p < 0 ? 0 : (p > CARD_PAGES - 1 ? CARD_PAGES - 1 : p);
     return;
   }
   if (!galleryOpen) {
     if (!pet.ceremony && !confirmUntil) {
-      galleryOpen = true;
-      galleryPage = 0;
-      galleryDetail = 0;
-      galleryDirty = true;
+      if (dir > 0) {              // deslizar a la derecha: pantalla de bateria
+        batteryOpen = true;
+      } else {                    // deslizar a la izquierda: pokedex
+        galleryOpen = true;
+        if (galleryGen < 0) galleryGen = pet.eggGen;  // primera vez: la region de los huevos
+        galleryPage = 0;
+        galleryDetail = 0;
+        galleryDirty = true;
+      }
     }
     return;
   }
@@ -534,22 +728,21 @@ void onSwipe(int dir) {
     galleryDirty = true;
     return;
   }
-  int np = galleryPage - dir;  // deslizar a la izquierda avanza pagina
-  if (np < 0) {                // retroceder desde la primera = salir
-    galleryOpen = false;
-    galleryPmd.unload();
-    return;
-  }
-  if (np > 9) np = 9;
-  if (np != galleryPage) {
-    galleryPage = np;
-    galleryDirty = true;
-  }
+  // en la rejilla no se desliza: se pasa pagina con las flechas < > de los
+  // lados y se cierra tocando arriba (galleryTap). Asi no se cierra sin querer.
 }
 
 void onTap(int16_t x, int16_t y) {
   // Serial.printf("TOUCH %d %d\n", x, y);  // diagnostico (silenciado: satura el log)
   if (pet.awaitingStarter()) {  // primera partida: elegir inicial
+    // selector de region: mitad izquierda = anterior, derecha = siguiente
+    if (y >= STARTER_GEN_Y && y <= STARTER_GEN_Y + STARTER_GEN_H &&
+        x >= STARTER_GEN_X - 20 && x <= STARTER_GEN_X + STARTER_GEN_W + 20) {
+      if (x < CX) starterGen = starterGen > 1 ? starterGen - 1 : DEX_MAX_GEN;
+      else starterGen = starterGen < DEX_MAX_GEN ? starterGen + 1 : 1;
+      sfxPlay(SFX_TAP);
+      return;
+    }
     for (int i = 0; i < 3; i++) {
       int ry = STARTER_ROW_Y + i * (STARTER_ROW_H + STARTER_ROW_GAP);
       if (x >= 70 && x <= 396 && y >= ry && y <= ry + STARTER_ROW_H) {
@@ -558,6 +751,21 @@ void onTap(int16_t x, int16_t y) {
         break;
       }
     }
+    return;
+  }
+  if (pet.awaitingEggGen()) {  // huevo nuevo: elegir de que region sale
+    for (int g = 0; g <= DEX_MAX_GEN; g++) {
+      int ry = EGG_GEN_Y + g * (EGG_GEN_H + EGG_GEN_GAP);
+      if (x >= EGG_GEN_X && x <= EGG_GEN_X + EGG_GEN_W && y >= ry && y <= ry + EGG_GEN_H) {
+        pet.chooseEggGen(g);
+        sfxPlay(SFX_TAP);
+        break;
+      }
+    }
+    return;
+  }
+  if (batteryOpen) {  // cualquier toque vuelve a la pantalla principal
+    batteryOpen = false;
     return;
   }
   if (galleryOpen) {
@@ -575,6 +783,15 @@ void onTap(int16_t x, int16_t y) {
   if (pet.ceremony) return;  // durante la despedida no hay botones
   if (cardOpen) {
     if (cardPage == 0 && y < 84) openKeyboard();  // tocar el nombre = renombrar
+    // boton DESPEDIRSE del perfil: abre el mismo dialogo de confirmacion que el
+    // CTA de la pantalla principal, para no despedirse por un toque accidental
+    else if (cardPage == 0 && pet.canFarewellNow() &&
+             x >= CARD_FAR_X && x <= CARD_FAR_X + CARD_FAR_W &&
+             y >= CARD_FAR_Y && y <= CARD_FAR_Y + CARD_FAR_H) {
+      cardOpen = false;
+      choiceKind = 2;
+      choiceUntil = millis() + 12000;
+    }
     else if (cardPage == 1 && y >= 300 && y <= 340 && x >= 96 && x <= 370) {
       cardOpen = false;            // boton ENTRENAR FUERZA
       startSack();
@@ -587,15 +804,58 @@ void onTap(int16_t x, int16_t y) {
     gameTap(x, y);
     return;
   }
-  if (choiceKind) {          // dialogo de decision: boton accion (arriba) / mantener (abajo)
-    bool b1 = (x >= 93 && x <= 373 && y >= 206 && y <= 258);  // accion
-    bool b2 = (x >= 93 && x <= 373 && y >= 268 && y <= 320);  // mantener / quedaros
+  if (choiceKind == 1 && evoN > 1) {  // evolucion con ramas: selector + 2 botones
+    bool inX = (x >= 93 && x <= 373);
+    if (inX && y >= DLG3_B1 && y <= DLG3_B1 + DLG_BH) {  // selector: < anterior | siguiente >
+      evoSel = (x < CX) ? (evoSel + evoN - 1) % evoN : (evoSel + 1) % evoN;
+      choiceUntil = millis() + 12000;  // eligiendo: que no se cierre solo
+      sfxPlay(SFX_TAP);
+      return;
+    }
+    if (inX && y >= DLG3_B2 && y <= DLG3_B2 + DLG_BH) {
+      int16_t old = pet.speciesId;
+      pet.evolve(evoOpts[evoSel]);
+      evoPmd.load(old, pet.shiny);
+    } else if (inX && y >= DLG3_B3 && y <= DLG3_B3 + DLG_BH) {
+      pet.declineEvolve();
+    }
+    choiceKind = 0;
+    return;
+  }
+  if (choiceKind) {          // dialogo de decision
+    bool tres = (choiceKind == 2);   // guardar / quedarse / soltar
+    int b1y = tres ? DLG3_B1 : DLG_B1;
+    int b2y = tres ? DLG3_B2 : DLG_B2;
+    bool b1 = (x >= 93 && x <= 373 && y >= b1y && y <= b1y + DLG_BH);
+    bool b2 = (x >= 93 && x <= 373 && y >= b2y && y <= b2y + DLG_BH);
+    bool b3 = tres && (x >= 93 && x <= 373 && y >= DLG3_B3 && y <= DLG3_B3 + DLG_BH);
     if (choiceKind == 1) {                 // evolucion
       if (b1) { int16_t old = pet.speciesId; pet.evolve(); evoPmd.load(old, pet.shiny); }
       else if (b2) pet.declineEvolve();
-    } else if (choiceKind == 2) {          // despedida
-      if (b1) pet.startFarewell();
-      else if (b2) pet.declineFarewell();
+    } else if (choiceKind == 2) {          // guardar en la pokedex
+      if (b1) {
+        // si ya hay uno de esa especie guardado, se pide confirmacion antes de
+        // pisarlo (el hueco es por especie, no por individuo)
+        if (pet.isStored(pet.speciesId)) {
+          pendingSummon = 0;
+          choiceKind = 3;
+          choiceUntil = millis() + 12000;
+          return;
+        }
+        pet.startFarewell();
+      } else if (b2) pet.declineFarewell();
+      else if (b3) pet.letGo();            // marchar sin guardar, pero bendice
+    } else if (choiceKind == 3) {          // confirmar sustitucion
+      if (b1) {
+        if (pendingSummon) {               // venia de invocar: relevo completo
+          int16_t dex = pendingSummon;
+          pet.storeCurrent();
+          if (pet.summon(dex)) { monFor = -1; sfxPlay(SFX_TAP); }
+        } else {
+          pet.startFarewell();
+        }
+      }
+      pendingSummon = 0;
     }
     choiceKind = 0;
     return;
@@ -625,7 +885,7 @@ void onTap(int16_t x, int16_t y) {
   // boton de evolucion: abre el dialogo evolucionar/mantener
   if (pet.wantEvolveButton() && x >= EVO_BTN_X && x <= EVO_BTN_X + EVO_BTN_W &&
       y >= EVO_BTN_Y && y <= EVO_BTN_Y + EVO_BTN_H) {
-    choiceKind = 1; choiceUntil = millis() + 12000;
+    openEvoDialog();
     return;
   }
   // botones de final (mismo recuadro): escapada directa; despedida abre dialogo
@@ -775,14 +1035,41 @@ void drawScene(uint8_t biome, uint32_t now, bool night) {
   }
 }
 
-// primera partida: elige inicial entre Bulbasaur / Charmander / Squirtle
+// huevo nuevo: el jugador elige de que region sale (TODAS o una). Cada fila lleva
+// cuantos tiene registrados de esa region; la ultima elegida sale resaltada.
+void renderEggGenSelect() {
+  gfx->fillScreen(RGB565_BLACK);
+  gfx->fillCircle(CX, CY, 231, UI_BG_DAY);
+  const char *t = T(S_GEN_Q);
+  gfx->setTextColor(UI_INK);
+  gfx->setTextSize(2);
+  gfx->setCursor(CX - (int)strlen(t) * 6, 62);
+  gfx->print(t);
+  for (int g = 0; g <= DEX_MAX_GEN; g++) {
+    int ry = EGG_GEN_Y + g * (EGG_GEN_H + EGG_GEN_GAP);
+    bool sel = (g == pet.eggGen);
+    gfx->fillRoundRect(EGG_GEN_X, ry, EGG_GEN_W, EGG_GEN_H, 12, sel ? UI_BAR_OK : UI_WHITE);
+    gfx->drawRoundRect(EGG_GEN_X, ry, EGG_GEN_W, EGG_GEN_H, 12, UI_INK);
+    gfx->setTextColor(sel ? UI_WHITE : UI_INK);
+    gfx->setTextSize(2);
+    gfx->setCursor(EGG_GEN_X + 16, ry + EGG_GEN_H / 2 - 8);
+    gfx->print(g ? GEN_NAME[g] : T(S_GEN_ALL));
+    char cnt[12];
+    snprintf(cnt, sizeof(cnt), "%u/%u", pet.registeredInGen(g), GEN_LAST[g] - GEN_FIRST[g] + 1);
+    gfx->setCursor(EGG_GEN_X + EGG_GEN_W - 14 - (int)strlen(cnt) * 12, ry + EGG_GEN_H / 2 - 8);
+    gfx->print(cnt);
+  }
+  gfx->flush();
+}
+
+// primera partida (o tras WIPE): elige inicial de cualquiera de las regiones
 void renderStarterSelect() {
   gfx->fillScreen(RGB565_BLACK);
   gfx->fillCircle(CX, CY, 231, UI_BG_DAY);
   const char *t = T(S_CHOOSE_STARTER);
   gfx->setTextColor(UI_INK);
   gfx->setTextSize(2);
-  gfx->setCursor(CX - strlen(t) * 6, 68);
+  gfx->setCursor(CX - strlen(t) * 6, 66);
   gfx->print(t);
   for (int i = 0; i < 3; i++) {
     int16_t d = STARTER_DEX[i];
@@ -797,12 +1084,25 @@ void renderStarterSelect() {
     gfx->setCursor(178, ry + 24);
     gfx->print(de.name);
   }
+  // selector de region: "< JOHTO >" (tocar a cada lado cambia)
+  char gl[20];
+  snprintf(gl, sizeof(gl), "< %s >", GEN_NAME[starterGen]);
+  gfx->fillRoundRect(STARTER_GEN_X, STARTER_GEN_Y, STARTER_GEN_W, STARTER_GEN_H, 14, UI_WHITE);
+  gfx->drawRoundRect(STARTER_GEN_X, STARTER_GEN_Y, STARTER_GEN_W, STARTER_GEN_H, 14, UI_INK);
+  gfx->setTextColor(UI_INK);
+  gfx->setTextSize(3);
+  gfx->setCursor(CX - (int)strlen(gl) * 9, STARTER_GEN_Y + 12);
+  gfx->print(gl);
   gfx->flush();
 }
 
 void render() {
   if (pet.awaitingStarter()) {  // primera partida: elegir inicial (prioridad total)
     renderStarterSelect();
+    return;
+  }
+  if (pet.awaitingEggGen()) {   // huevo nuevo: elegir la region de la que sale
+    renderEggGenSelect();
     return;
   }
   if (galleryOpen) {
@@ -829,6 +1129,17 @@ void render() {
     renderCard();
     return;
   }
+  if (batteryOpen) {   // pantalla propia a la izquierda de la principal
+    gfx->fillScreen(RGB565_BLACK);
+    gfx->fillCircle(CX, CY, 231, UI_BG_DAY);
+    renderCardBattery();
+    gfx->setTextColor(UI_TRACK);
+    gfx->setTextSize(2);
+    gfx->setCursor(CX - strlen(T(S_BACK)) * 6, 398);
+    gfx->print(T(S_BACK));
+    gfx->flush();
+    return;
+  }
   int h = sceneHour();
   gNight = pet.sleeping || h < 6 || h >= 20;
   // drawScene cubre los 466x466 completos: sin fillScreen(NEGRO) previo para
@@ -837,7 +1148,11 @@ void render() {
 
   if (pet.ceremony) {
     const DexEntry &d = DEX_TBL[pet.speciesId];
-    const char *msg = (pet.ceremony == CER_FAREWELL) ? T(S_FAREWELL)
+    // "Hasta pronto" solo si ESTE ejemplar queda guardado en la Pokedex; si se
+    // marcha o lo sueltas, es un adios definitivo aunque tengas otro de su
+    // especie guardado de antes (por eso el flag y no isStored()).
+    const char *msg = pet.ceremonyStored ? T(S_SEE_YOU_SOON)
+                      : (pet.ceremony == CER_FAREWELL) ? T(S_FAREWELL)
                       : (pet.ceremony == CER_RUNAWAY) ? T(S_RUNAWAY)
                                                       : T(S_GOODBYE);
     drawHeader(d.name, d.accent, msg);
@@ -862,7 +1177,7 @@ void render() {
       gfx->print(rar);
     }
     char reg[24];
-    snprintf(reg, sizeof(reg), T(S_POKEDEX_FMT), pet.registeredCount());
+    snprintf(reg, sizeof(reg), T(S_POKEDEX_FMT), pet.registeredCount(), DEX_COUNT);
     gfx->fillRect(0, 312, 466, 154, gNight ? UI_BG_NIGHT : UI_BG_DAY);
     gfx->setTextColor(inkColor());
     gfx->setTextSize(2);
@@ -934,7 +1249,7 @@ void render() {
 
   // dialogo de decision (evolucionar/mantener, despedirse/quedaros)
   if (choiceKind) {
-    if (millis() > choiceUntil) choiceKind = 0;
+    if (millis() > choiceUntil) { choiceKind = 0; pendingSummon = 0; }
     else drawChoiceDialog();
   }
 
@@ -1473,9 +1788,21 @@ void renderCardProfile() {
   gfx->setCursor(CX - strlen(info) * 6, 296);
   gfx->print(info);
 
-  gfx->setTextColor(UI_TRACK);
-  gfx->setCursor(CX - strlen(T(S_RENAME_HINT)) * 6, 332);
-  gfx->print(T(S_RENAME_HINT));
+  // Forma final ya lista: boton dorado para despedirse desde aqui. Usa
+  // canFarewellNow() (no wantFarewellButton()) a proposito, para que siga
+  // disponible aunque se haya elegido "quedaros juntos" en el dialogo.
+  if (pet.canFarewellNow()) {
+    gfx->fillRoundRect(CARD_FAR_X, CARD_FAR_Y, CARD_FAR_W, CARD_FAR_H, 12, UI_BAR_WARN);
+    gfx->drawRoundRect(CARD_FAR_X, CARD_FAR_Y, CARD_FAR_W, CARD_FAR_H, 12, UI_INK);
+    gfx->setTextColor(UI_INK);
+    gfx->setTextSize(2);
+    gfx->setCursor(CX - (int)strlen(T(S_FAR_GO)) * 6, CARD_FAR_Y + CARD_FAR_H / 2 - 8);
+    gfx->print(T(S_FAR_GO));
+  } else {
+    gfx->setTextColor(UI_TRACK);
+    gfx->setCursor(CX - strlen(T(S_RENAME_HINT)) * 6, 332);
+    gfx->print(T(S_RENAME_HINT));
+  }
 }
 
 // pagina 1: combate (4 barras + boton de entrenar)
@@ -1531,7 +1858,6 @@ void renderCardMedals() {
 // pagina 3: progreso (nivel, evolucion, descuidos) — saca a la luz mecanicas
 // que antes eran invisibles (cuanto falta para subir/evolucionar y por que)
 void renderCardProgress() {
-  const DexEntry &d = DEX_TBL[pet.speciesId];
   gfx->setTextColor(UI_INK);
   gfx->setTextSize(3);
   gfx->setCursor(CX - strlen(T(S_PROGRESS)) * 9, 44);
@@ -1564,10 +1890,11 @@ void renderCardProgress() {
   char evoBuf[28];
   const char *evo;
   uint16_t evoCol = UI_INK;
-  if (d.evolvesTo == 0) {
+  uint8_t evoLv = pet.evoLevel(pet.speciesId);  // la rama mas temprana; 0 = final
+  if (evoLv == 0) {
     evo = T(S_FINAL_FORM);
   } else {
-    int needed = d.evolveLevel + pet.careMistakes;
+    int needed = evoLv + pet.careMistakes;
     if (pet.level() >= needed) {
       if (pet.lowestStat() >= 40) { evo = T(S_EVO_READY); evoCol = UI_BAR_OK; }
       else { evo = T(S_EVO_BLOCKED); evoCol = UI_BAR_BAD; }
@@ -1588,6 +1915,78 @@ void renderCardProgress() {
   gfx->print(ms);
 }
 
+// Pagina 5 de la ficha: estado de la bateria en grande.
+void renderCardBattery() {
+  gfx->setTextColor(UI_INK);
+  gfx->setTextSize(3);
+  gfx->setCursor(CX - strlen(T(S_BATTERY)) * 9, 48);
+  gfx->print(T(S_BATTERY));
+
+  int pc = batPercent();
+  bool charging = batCharging();
+
+  if (pc < 0) {  // sin bateria: solo el aviso
+    gfx->setTextColor(UI_TRACK);
+    gfx->setTextSize(2);
+    gfx->setCursor(CX - strlen(T(S_BAT_NONE)) * 6, 200);
+    gfx->print(T(S_BAT_NONE));
+    return;
+  }
+
+  uint16_t col = charging ? UI_BAR_OK
+                 : (pc >= 40) ? UI_INK
+                 : (pc >= 15) ? UI_BAR_WARN
+                              : UI_BAR_BAD;
+
+  // porcentaje enorme en el centro
+  char big[8];
+  snprintf(big, sizeof(big), "%d%%", pc);
+  gfx->setTextColor(col);
+  gfx->setTextSize(7);
+  gfx->setCursor(CX - (int)strlen(big) * 21, 108);
+  gfx->print(big);
+
+  // pila horizontal grande con su borne
+  int bw = 240, bh = 54, bx = CX - bw / 2, by = 186;
+  gfx->drawRoundRect(bx, by, bw, bh, 8, col);
+  gfx->fillRect(bx + bw, by + bh / 2 - 9, 8, 18, col);
+  int fw = (bw - 8) * pc / 100;
+  if (fw > 0) gfx->fillRoundRect(bx + 4, by + 4, fw, bh - 8, 5, col);
+
+  // estado: cargando o a bateria
+  const char *est = charging ? T(S_BAT_CHARGING) : T(S_BAT_ON_BAT);
+  gfx->setTextColor(col);
+  gfx->setTextSize(2);
+  gfx->setCursor(CX - (int)strlen(est) * 6, 258);
+  gfx->print(est);
+
+  // tension real, util para saber si la carga avanza
+  uint16_t mv = batVoltageMv();
+  if (mv > 2500) {
+    char v[16];
+    snprintf(v, sizeof(v), "%u.%02u V", mv / 1000, (mv % 1000) / 10);
+    gfx->setTextColor(UI_TRACK);
+    gfx->setCursor(CX - (int)strlen(v) * 6, 290);
+    gfx->print(v);
+  }
+
+  // Cargando: cuanto falta para el 100%. A bateria: cuanto queda de autonomia.
+  // Ambas salen de la capacidad de la celda y una corriente media estimada.
+  char au[34];
+  unsigned mins;
+  if (charging) {
+    if (pc >= 100) return;  // ya esta llena: no hay nada que estimar
+    mins = (unsigned)((BAT_CAPACITY_MAH * (100UL - pc) / 100) * 60UL / BAT_CHARGE_MA_EFF);
+    snprintf(au, sizeof(au), "%s %uh %02um", T(S_BAT_FULL_IN), mins / 60, mins % 60);
+  } else {
+    mins = (unsigned)((BAT_CAPACITY_MAH * pc / 100) * 60UL / BAT_DRAIN_MA);
+    snprintf(au, sizeof(au), "%s %uh %02um", T(S_BAT_LEFT), mins / 60, mins % 60);
+  }
+  gfx->setTextColor(UI_TRACK);
+  gfx->setCursor(CX - (int)strlen(au) * 6, 322);
+  gfx->print(au);
+}
+
 void renderCard() {
   gfx->fillScreen(RGB565_BLACK);
   gfx->fillCircle(CX, CY, 231, UI_BG_DAY);
@@ -1596,10 +1995,11 @@ void renderCard() {
   else if (cardPage == 2) renderCardMedals();
   else renderCardProgress();
 
-  // indicador de 4 paginas + ayuda
-  for (int i = 0; i < 4; i++) {
-    if (i == cardPage) gfx->fillCircle(194 + i * 26, 374, 5, UI_INK);
-    else gfx->drawCircle(194 + i * 26, 374, 4, UI_INK);
+  // indicador de paginas + ayuda (centrado sea cual sea CARD_PAGES)
+  int px0 = CX - (CARD_PAGES - 1) * 26 / 2;
+  for (int i = 0; i < CARD_PAGES; i++) {
+    if (i == cardPage) gfx->fillCircle(px0 + i * 26, 374, 5, UI_INK);
+    else gfx->drawCircle(px0 + i * 26, 374, 4, UI_INK);
   }
   gfx->setTextColor(UI_TRACK);
   gfx->setTextSize(2);
@@ -1696,6 +2096,30 @@ void drawThumb(const uint8_t *b, int x, int y, int s, bool sil) {
   }
 }
 
+// ---- paginacion de la galeria: 16 por pagina dentro del filtro activo ----
+// (filtro 0 = la Pokedex entera seguida, del 1 al DEX_COUNT)
+int galFilter() { return (galleryGen >= 1 && galleryGen <= DEX_MAX_GEN) ? galleryGen : 0; }
+int galPages() { return (GEN_LAST[galFilter()] - GEN_FIRST[galFilter()] + 16) / 16; }
+// dex en la casilla slot (0-15) de la pagina, 0 si queda vacia (fin del filtro)
+int16_t galDexAt(int page, int slot) {
+  int d = GEN_FIRST[galFilter()] + page * 16 + slot;
+  return d <= GEN_LAST[galFilter()] ? d : 0;
+}
+#define GAL_FOOT_Y 412  // pie "< FILTRO p/n >": tocar a un lado cambia de filtro
+#define GAL_TOP_Y 80    // tocar por encima de la rejilla (cabecera) cierra la Pokedex
+// flechas de pagina en los huecos a los lados de la rejilla (x < GAL_X y
+// x > GAL_X + 4 * GAL_CELL), centradas en altura con la rejilla
+#define GAL_ARROW_Y0 164
+#define GAL_ARROW_Y1 324
+
+// flecha de pagina: triangulo lleno; atenuada si no hay pagina en ese sentido
+void drawGalArrow(bool right, bool enabled) {
+  int cy = (GAL_ARROW_Y0 + GAL_ARROW_Y1) / 2;
+  int tip = right ? 432 : 34, base = right ? 410 : 56;
+  uint16_t col = enabled ? UI_INK : UI_TRACK;
+  gfx->fillTriangle(tip, cy, base, cy - 22, base, cy + 22, col);
+}
+
 void renderGallery() {
   if (galleryDetail) {  // vista detalle: se redibuja siempre (animada)
     gfx->fillScreen(RGB565_BLACK);
@@ -1713,14 +2137,59 @@ void renderGallery() {
     gfx->print(head);
     if (galleryPmd.loaded) {
       // animado y a color si esta registrado; silueta estatica si no (estilo "?")
-      drawPmdActM(galleryPmd, PMD_IDLE, CX, 300, reg ? millis() : 0, true, !reg, 6);
+      drawPmdActM(galleryPmd, PMD_IDLE, CX, 292, reg ? millis() : 0, true, !reg, 7);
     } else {
       const uint8_t *t = thumbs.get(galleryDetail);
-      if (t) drawThumb(t, CX - GAL_CELL, 135, 4, !reg);
+      if (t) drawThumb(t, CX - GAL_CELL * 3 / 2, 128, 6, !reg);
     }
+    // Guardado en la Pokedex: boton para invocarlo y traerlo de vuelta.
+    // Solo aparece si no hay ya un companero activo distinto sin guardar.
+    StoredPet sp;
+    int backY = 408;  // baja si hay boton INVOCAR ocupando esa franja
+    if (pet.isStored(galleryDetail) && pet.getStored(galleryDetail, sp)) {
+      backY = 434;
+      // cabecera: "Guardado" y, si tenia apodo, con que nombre
+      gfx->setTextColor(d.accent);
+      gfx->setTextSize(2);
+      char lbl[28];
+      if (sp.nick[0]) snprintf(lbl, sizeof(lbl), "%s: %s", T(S_STORED), sp.nick);
+      else snprintf(lbl, sizeof(lbl), "%s", T(S_STORED));
+      gfx->setCursor(CX - (int)strlen(lbl) * 6, 96);
+      gfx->print(lbl);
+
+      // ficha resumida: nivel y vinculo arriba, stats de combate abajo, para
+      // poder comparar candidatos antes de invocar a ninguno
+      char l1[30], l2[34];
+      snprintf(l1, sizeof(l1), "Nv.%u   %s %u", Pet::storedLevel(sp), T(S_VIN), sp.bond);
+      snprintf(l2, sizeof(l2), "%s %u %s %u %s %u",
+               T(S_STAT_ATK), Pet::storedAtk(galleryDetail, sp),
+               T(S_STAT_DEF), Pet::storedDef(galleryDetail, sp),
+               T(S_STAT_SPE), Pet::storedSpe(galleryDetail, sp));
+      gfx->setTextColor(UI_INK);
+      gfx->setCursor(CX - (int)strlen(l1) * 6, 124);
+      gfx->print(l1);
+      gfx->setCursor(CX - (int)strlen(l2) * 6, 322);
+      gfx->print(l2);
+      if (sp.careMistakes) {
+        char l3[24];
+        snprintf(l3, sizeof(l3), T(S_MISTAKES_FMT), sp.careMistakes);
+        gfx->setTextColor(UI_BAR_BAD);
+        gfx->setCursor(CX - (int)strlen(l3) * 6, 346);
+        gfx->print(l3);
+      }
+
+      gfx->fillRoundRect(GAL_SUM_X, GAL_SUM_Y, GAL_SUM_W, GAL_SUM_H, 14, d.accent);
+      gfx->drawRoundRect(GAL_SUM_X, GAL_SUM_Y, GAL_SUM_W, GAL_SUM_H, 14, UI_INK);
+      gfx->setTextColor(UI_BG_DAY);
+      gfx->setTextSize(3);
+      gfx->setCursor(CX - (int)strlen(T(S_SUMMON)) * 9, GAL_SUM_Y + GAL_SUM_H / 2 - 11);
+      gfx->print(T(S_SUMMON));
+      gfx->setTextSize(2);
+    }
+
     gfx->setTextColor(UI_INK);
-    gfx->setTextSize(2);
-    gfx->setCursor(CX - strlen(T(S_DETAIL_BACK)) * 6, 408);
+    gfx->setTextSize(1);  // pista discreta: no compite con el boton INVOCAR
+    gfx->setCursor(CX - strlen(T(S_DETAIL_BACK)) * 3, backY);
     gfx->print(T(S_DETAIL_BACK));
     gfx->flush();
     return;
@@ -1732,7 +2201,10 @@ void renderGallery() {
   gfx->fillScreen(RGB565_BLACK);
   gfx->fillCircle(CX, CY, 231, UI_BG_DAY);
   char head[24];
-  snprintf(head, sizeof(head), T(S_POKEDEX_FMT), pet.registeredCount());
+  // contador del filtro: registrados de esa region (o de toda la Pokedex)
+  int gf = galFilter();
+  snprintf(head, sizeof(head), T(S_POKEDEX_FMT), pet.registeredInGen(gf),
+           GEN_LAST[gf] - GEN_FIRST[gf] + 1);
   gfx->setTextColor(UI_INK);
   gfx->setTextSize(3);
   gfx->setCursor(CX - strlen(head) * 9, 36);
@@ -1740,8 +2212,8 @@ void renderGallery() {
 
   for (int r = 0; r < 4; r++) {
     for (int c = 0; c < 4; c++) {
-      int16_t dex = galleryPage * 16 + r * 4 + c + 1;
-      if (dex > 151) break;
+      int16_t dex = galDexAt(galleryPage, r * 4 + c);
+      if (!dex) break;
       int x = GAL_X + c * GAL_CELL, y = GAL_Y + r * GAL_CELL;
       const uint8_t *t = thumbs.get(dex);
       if (t) {
@@ -1752,6 +2224,9 @@ void renderGallery() {
           gfx->setCursor(x + 62, y + 4);
           gfx->print("*");
         }
+        // punto en la esquina inferior izquierda: lo tienes guardado y se
+        // puede invocar (asi se ve de un vistazo sin entrar en cada ficha)
+        if (pet.isStored(dex)) gfx->fillCircle(x + 8, y + GAL_CELL - 10, 5, DEX_TBL[dex].accent);
       } else {
         char num[6];
         snprintf(num, sizeof(num), "%d", dex);
@@ -1762,30 +2237,88 @@ void renderGallery() {
       }
     }
   }
-  // puntos de pagina
-  for (int i = 0; i < 10; i++) {
-    if (i == galleryPage) gfx->fillCircle(170 + i * 14, 436, 4, UI_INK);
-    else gfx->drawCircle(170 + i * 14, 436, 3, UI_INK);
-  }
+  // flechas de pagina y aviso de cierre (^ sobre la cabecera)
+  drawGalArrow(false, galleryPage > 0);
+  drawGalArrow(true, galleryPage < galPages() - 1);
+  gfx->fillTriangle(CX, 8, CX - 12, 22, CX + 12, 22, UI_TRACK);
+  // pie: filtro y pagina ("< JOHTO 3/7 >", "< TODAS 12/31 >"). Tocar a la
+  // izquierda o derecha cambia de filtro: TODAS -> KANTO -> JOHTO -> ...
+  char foot[24];
+  snprintf(foot, sizeof(foot), "< %s %d/%d >", gf ? GEN_NAME[gf] : T(S_GEN_ALL),
+           galleryPage + 1, galPages());
+  gfx->setTextColor(UI_INK);
+  gfx->setTextSize(2);
+  gfx->setCursor(CX - (int)strlen(foot) * 6, GAL_FOOT_Y + 12);
+  gfx->print(foot);
   gfx->flush();
 }
 
 void galleryTap(int16_t x, int16_t y) {
-  if (galleryDetail) {  // volver a la rejilla
-    galleryDetail = 0;
+  if (galleryDetail) {
+    // boton INVOCAR: saca de la Pokedex al que estaba guardado. Si tenias un
+    // companero, se guarda primero en su hueco para no perderlo.
+    if (pet.isStored(galleryDetail) &&
+        x >= GAL_SUM_X && x <= GAL_SUM_X + GAL_SUM_W &&
+        y >= GAL_SUM_Y && y <= GAL_SUM_Y + GAL_SUM_H) {
+      int16_t dex = galleryDetail;
+      galleryOpen = false;
+      galleryDetail = 0;
+      galleryPmd.unload();
+
+      // guardar al companero actual pisaria a otro de su misma especie: se
+      // pregunta antes en vez de perderlo sin avisar
+      if (!pet.isEgg() && pet.isStored(pet.speciesId)) {
+        pendingSummon = dex;
+        choiceKind = 3;
+        choiceUntil = millis() + 12000;
+        return;
+      }
+
+      if (!pet.isEgg()) pet.storeCurrent();
+      if (pet.summon(dex)) {
+        monFor = -1;          // fuerza recargar el sprite del nuevo companero
+        sfxPlay(SFX_TAP);
+      }
+      return;
+    }
+    galleryDetail = 0;  // volver a la rejilla
     galleryPmd.unload();
     galleryDirty = true;
     return;
   }
-  if (y < 72) {  // tocar la cabecera = salir
+  if (y < GAL_TOP_Y) {  // tocar arriba (cabecera / ^) = cerrar la Pokedex
     galleryOpen = false;
     galleryPmd.unload();
     return;
   }
+  if (y >= GAL_FOOT_Y) {  // pie: izquierda = filtro anterior, derecha = siguiente
+    int g = galFilter() + (x < CX ? -1 : 1);
+    if (g < 0) g = DEX_MAX_GEN;
+    if (g > DEX_MAX_GEN) g = 0;
+    galleryGen = g;
+    galleryPage = 0;
+    galleryDirty = true;
+    sfxPlay(SFX_TAP);
+    return;
+  }
+  // flechas de pagina a los lados de la rejilla
+  if (y >= GAL_ARROW_Y0 - 20 && y <= GAL_ARROW_Y1 + 20 &&
+      (x < GAL_X || x >= GAL_X + 4 * GAL_CELL)) {
+    int np = galleryPage + (x < GAL_X ? -1 : 1);
+    if (np >= 0 && np < galPages()) {
+      galleryPage = np;
+      galleryDirty = true;
+      sfxPlay(SFX_TAP);
+    }
+    return;
+  }
+  // fuera de la rejilla: nada (ojo: (x - GAL_X) / GAL_CELL con x < GAL_X da 0
+  // por truncamiento y abria la primera columna)
+  if (x < GAL_X || y < GAL_Y) return;
   int c = (x - GAL_X) / GAL_CELL, r = (y - GAL_Y) / GAL_CELL;
   if (c < 0 || c > 3 || r < 0 || r > 3) return;
-  int16_t dex = galleryPage * 16 + r * 4 + c + 1;
-  if (dex > 151) return;
+  int16_t dex = galDexAt(galleryPage, r * 4 + c);
+  if (!dex) return;
   galleryDetail = dex;
   galleryPmd.load(dex, pet.isShinyRegistered(dex));
 }
@@ -1811,6 +2344,15 @@ void drawBattery() {
     int fw = (w - 4) * pc / 100;
     if (fw > 0) gfx->fillRect(x + 2, y + 2, fw, h - 4, col);
   }
+
+  // porcentaje a la derecha del icono (tamano 1 = 6x8 px por caracter). El
+  // borne ocupa 3 px mas, de ahi el +6 de separacion.
+  char pcs[6];
+  snprintf(pcs, sizeof(pcs), "%d%%", pc);
+  gfx->setTextColor(col);
+  gfx->setTextSize(1);
+  gfx->setCursor(x + w + 6, y + 2);
+  gfx->print(pcs);
 }
 
 void drawHeader(const char *name, uint16_t nameColor, const char *msg) {
@@ -1886,30 +2428,104 @@ void drawCeremony() {
 }
 
 // dialogo de decision (2 botones apilados): evolucionar/mantener o despedirse/quedaros
+// abre el dialogo de evolucion. Con ramas, prepara el selector empezando por
+// una que falte en la Pokedex (si la hay)
+void openEvoDialog() {
+  evoN = pet.evoChoices(evoOpts);
+  evoSel = 0;
+  for (uint8_t i = 0; i < evoN; i++)
+    if (!pet.isRegistered(evoOpts[i])) { evoSel = i; break; }
+  choiceKind = 1;
+  choiceUntil = millis() + 12000;
+}
+
+// dialogo de evolucion con ramas: "Evolucionar?", selector con miniatura y
+// nombre de la rama elegida (tocar a cada lado cambia), EVOLUCIONAR y Mantener
+void drawEvoPicker() {
+  gfx->fillRoundRect(73, DLG3_Y, 320, DLG3_H, 16, UI_WHITE);
+  gfx->drawRoundRect(73, DLG3_Y, 320, DLG3_H, 16, UI_INK);
+  const char *q = T(S_EVO_Q);
+  gfx->setTextColor(UI_INK);
+  gfx->setTextSize(2);
+  gfx->setCursor(CX - (int)strlen(q) * 6, DLG3_Y + 20);
+  gfx->print(q);
+
+  int16_t d = evoOpts[evoSel];
+  const DexEntry &e = DEX_TBL[d];
+  int y = DLG3_B1;
+  gfx->fillRoundRect(93, y, 280, DLG_BH, 12, lerp565(e.accent, UI_WHITE, 6, 8));
+  gfx->drawRoundRect(93, y, 280, DLG_BH, 12, e.accent);
+  gfx->setTextColor(UI_INK);
+  gfx->setTextSize(3);
+  gfx->setCursor(103, y + 15);
+  gfx->print("<");
+  gfx->setCursor(345, y + 15);
+  gfx->print(">");
+  const uint8_t *t = thumbs.get(d);
+  if (t) drawThumb(t, 103, y - 14, 1, false);   // miniatura 40x40 a la izquierda
+  gfx->setTextSize(2);
+  gfx->setCursor(178, y + 10);
+  gfx->print(e.name);
+  // posicion en la lista y si es nueva para la Pokedex
+  char sub[16];
+  snprintf(sub, sizeof(sub), "%u/%u  %s", evoSel + 1, evoN, pet.isRegistered(d) ? "" : T(S_EVO_NEW));
+  gfx->setTextSize(1);
+  gfx->setTextColor(pet.isRegistered(d) ? UI_INK : UI_BAR_BAD);
+  gfx->setCursor(178, y + 32);
+  gfx->print(sub);
+
+  const char *o1 = T(S_EVO_TAP), *o2 = T(S_EVO_KEEP);
+  gfx->setTextSize(2);
+  gfx->fillRoundRect(93, DLG3_B2, 280, DLG_BH, 12, UI_BAR_BAD);
+  gfx->setTextColor(UI_WHITE);
+  gfx->setCursor(CX - (int)strlen(o1) * 6, DLG3_B2 + DLG_BH / 2 - 8);
+  gfx->print(o1);
+  gfx->fillRoundRect(93, DLG3_B3, 280, DLG_BH, 12, UI_TRACK);
+  gfx->setTextColor(UI_INK);
+  gfx->setCursor(CX - (int)strlen(o2) * 6, DLG3_B3 + DLG_BH / 2 - 8);
+  gfx->print(o2);
+}
+
 void drawChoiceDialog() {
-  const char *q, *o1, *o2;
+  if (choiceKind == 1 && evoN > 1) { drawEvoPicker(); return; }
+  const char *q, *o1, *o2, *o3 = nullptr;
   uint16_t c1, c2, t1, t2;
   if (choiceKind == 1) {  // evolucion
     q = T(S_EVO_Q); o1 = T(S_EVO_TAP); o2 = T(S_EVO_KEEP);
     c1 = UI_BAR_BAD; t1 = UI_WHITE; c2 = UI_TRACK; t2 = UI_INK;
-  } else {                // despedida
-    q = T(S_FAR_Q); o1 = T(S_FAR_GO); o2 = T(S_FAR_STAY);
+  } else if (choiceKind == 3) {  // ya hay uno guardado de esa especie
+    q = T(S_OVERWRITE_Q); o1 = T(S_OVERWRITE_GO); o2 = T(S_NO);
+    c1 = UI_BAR_BAD; t1 = UI_WHITE; c2 = UI_TRACK; t2 = UI_INK;
+  } else {                // fin de ciclo: guardar / quedarse / soltar
+    q = T(S_FAR_Q); o1 = T(S_FAR_GO); o2 = T(S_FAR_STAY); o3 = T(S_LET_GO);
     c1 = UI_BAR_WARN; t1 = UI_INK; c2 = UI_BAR_OK; t2 = UI_WHITE;
   }
-  gfx->fillRoundRect(73, 156, 320, 188, 16, UI_WHITE);
-  gfx->drawRoundRect(73, 156, 320, 188, 16, UI_INK);
+
+  // con tres opciones el cuadro crece hacia arriba y hacia abajo
+  int dy = o3 ? DLG3_Y : DLG_Y, dh = o3 ? DLG3_H : DLG_H;
+  gfx->fillRoundRect(73, dy, 320, dh, 16, UI_WHITE);
+  gfx->drawRoundRect(73, dy, 320, dh, 16, UI_INK);
   gfx->setTextColor(UI_INK);
   gfx->setTextSize(2);
-  gfx->setCursor(CX - (int)strlen(q) * 6, 176);
+  gfx->setCursor(CX - (int)strlen(q) * 6, dy + 20);
   gfx->print(q);
-  gfx->fillRoundRect(93, 206, 280, 52, 12, c1);     // boton accion
+
+  int b1y = o3 ? DLG3_B1 : DLG_B1;
+  int b2y = o3 ? DLG3_B2 : DLG_B2;
+  gfx->fillRoundRect(93, b1y, 280, DLG_BH, 12, c1);   // accion principal
   gfx->setTextColor(t1);
-  gfx->setCursor(CX - (int)strlen(o1) * 6, 224);
+  gfx->setCursor(CX - (int)strlen(o1) * 6, b1y + DLG_BH / 2 - 8);
   gfx->print(o1);
-  gfx->fillRoundRect(93, 268, 280, 52, 12, c2);     // boton mantener/quedaros
+  gfx->fillRoundRect(93, b2y, 280, DLG_BH, 12, c2);   // mantener / quedaros
   gfx->setTextColor(t2);
-  gfx->setCursor(CX - (int)strlen(o2) * 6, 286);
+  gfx->setCursor(CX - (int)strlen(o2) * 6, b2y + DLG_BH / 2 - 8);
   gfx->print(o2);
+  if (o3) {                                           // dejarlo marchar
+    gfx->fillRoundRect(93, DLG3_B3, 280, DLG_BH, 12, UI_BAR_BAD);
+    gfx->setTextColor(UI_WHITE);
+    gfx->setCursor(CX - (int)strlen(o3) * 6, DLG3_B3 + DLG_BH / 2 - 8);
+    gfx->print(o3);
+  }
 }
 
 // boton-CTA rojo y grande para evolucionar (pulsa para llamar la atencion)

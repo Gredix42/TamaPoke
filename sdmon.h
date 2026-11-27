@@ -12,7 +12,7 @@ struct SdMon {
   uint16_t pal[256];
   uint8_t *data = nullptr;  // frames * w * h indices (0xFF = transparente)
 
-  bool load(uint8_t dexNum, bool shiny = false);
+  bool load(uint16_t dexNum, bool shiny = false);
   void unload();
 };
 
@@ -38,7 +38,7 @@ struct PmdMon {
   uint8_t *blob = nullptr;
   PmdAct acts[PMD_NACTS];
 
-  bool load(uint8_t dexNum, bool shiny = false);
+  bool load(uint16_t dexNum, bool shiny = false);
   void unload();
   bool has(uint8_t a) const { return loaded && a < PMD_NACTS && acts[a].frames > 0; }
 };
@@ -54,6 +54,22 @@ struct SdThumbs {
 extern SdThumbs thumbs;
 
 bool sdBegin();                 // monta la SD (SDMMC 1-bit), true si hay tarjeta
+
+// Caja de Pokemon guardados en la SD: /tamapoke/box.bin, un hueco fijo por
+// especie (BOX_SLOT bytes: 'B','X', dex u16, ficha). Fuera de /mons para que
+// recopiar los sprites no la toque. Devuelven false sin SD o si el hueco no
+// tiene una ficha valida de ese dex.
+#define BOX_PATH "/tamapoke/box.bin"
+#define BOX_SLOT 64
+bool sdBoxWrite(uint16_t dex, const void *data, size_t len);
+bool sdBoxRead(uint16_t dex, void *data, size_t len);
 bool sdSerialCommand(const String &line);  // PUT/LS por USB; true si la maneja
 extern bool sdReady;
 extern bool sdDirty;  // true tras recibir archivos: recargar sprite
+// Durante una carga por USB llegan cientos de archivos seguidos: el sprite y las
+// miniaturas no se recargan tras CADA archivo (eso frenaba la transferencia y
+// la desincronizaba), sino cuando lleva SD_QUIET_MS sin llegar nada.
+extern uint32_t sdLastPut;       // millis() del ultimo PUT terminado o fallido
+extern bool sdThumbsDirty;       // llego un thumbs.bin nuevo: recargar miniaturas
+#define SD_QUIET_MS 3000
+inline bool sdTransferActive() { return sdLastPut && millis() - sdLastPut < SD_QUIET_MS; }
